@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SysAudit
+Name[ru]=SysAudit — диспетчер задач и аудит
+Comment=Аудит и мониторинг системы Linux
+Exec=sysaudit-gui
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;Security;

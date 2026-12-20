@@ -1,0 +1,10 @@
+#!/bin/sh
+# Запуск интерфейса SysAudit.
+#   sysaudit-gui            — интерфейс со своим сбором событий (от текущего пользователя)
+#   sysaudit-gui --service  — просмотр журнала системной службы (/var/lib/sysaudit, нужен sudo)
+export PYTHONPATH=/opt/sysaudit
+if [ "$1" = "--service" ]; then
+    exec sudo --preserve-env=DISPLAY,XAUTHORITY,WAYLAND_DISPLAY,XDG_RUNTIME_DIR,PYTHONPATH \
+        python3 -m sysaudit --data-dir /var/lib/sysaudit gui --no-collect
+fi
+exec python3 -m sysaudit gui
