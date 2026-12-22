@@ -1,41 +1,79 @@
-"""Графический интерфейс SysAudit (PyQt5) в стиле «Диспетчера задач».
-
-Вкладки: Процессы, Производительность, Пользователи, Журнал событий,
-Трассировка (ptrace), Оповещения, Отчёты, Настройки."""
-
 import collections
 import datetime as dt
 import json
+import logging
 import os
 import platform
 import queue
 import signal
 import time
+from typing import ClassVar
 
 import psutil
-from PyQt5.QtCore import (QAbstractTableModel, QDateTime, QModelIndex, QObject, QPointF,
-                          QSortFilterProxyModel, Qt, QTimer, pyqtSignal)
+from PyQt5.QtCore import (
+    QAbstractTableModel,
+    QDateTime,
+    QObject,
+    QPointF,
+    QSortFilterProxyModel,
+    Qt,
+    QTimer,
+    pyqtSignal,
+)
 from PyQt5.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
-from PyQt5.QtWidgets import (QAbstractItemView, QAction, QApplication, QCheckBox, QComboBox,
-                             QDateTimeEdit, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                             QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
-                             QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
-                             QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-                             QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QStyle,
-                             QSystemTrayIcon, QTableView, QTableWidget, QTableWidgetItem,
-                             QTabWidget, QVBoxLayout, QWidget)
+from PyQt5.QtWidgets import (
+    QAbstractItemView,
+    QAction,
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDateTimeEdit,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QSplitter,
+    QStyle,
+    QSystemTrayIcon,
+    QTableView,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 try:
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
-except ImportError:  # старые версии matplotlib
+except ImportError:
     from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
+
+import contextlib
 
 from . import APP_NAME, __version__, charts_mail, mailer, reports
 from .alerts import CHANNELS
 from .collector import Collector, setup_logging
 from .config import EVENT_TYPES, SEVERITIES, SEVERITY_RU
-from .security import (AccessControl, check_permissions, current_caps, save_smtp_password)
+from .security import AccessControl, check_permissions, current_caps, save_smtp_password
 from .storage import LEVEL_SEV, EventLog
+from .trace_admin import HELPER, PKEXEC, AdminTracer, start_time
 from .tracer import SyscallTracer
 
 SEV_COLORS = {0: None, 1: QColor("#e8f1fc"), 2: QColor("#fff3d6"), 3: QColor("#fde2e2")}
@@ -75,12 +113,9 @@ def setup_table(view, stretch_last=True):
 
 
 class Bridge(QObject):
-    """Передача событий из потоков сборщика в поток GUI."""
     events = pyqtSignal(object)
     alert = pyqtSignal(object)
     trace_done = pyqtSignal(object)
-
-# ======================================================================= вход
 
 
 class PasswordDialog(QDialog):
@@ -90,8 +125,11 @@ class PasswordDialog(QDialog):
         self.first_run = first_run
         self.setWindowTitle(f"{APP_NAME} — " + ("задайте пароль" if first_run else "вход"))
         lay = QFormLayout(self)
-        info = QLabel("Первый запуск: задайте пароль для доступа к журналу аудита."
-                      if first_run else "Введите пароль для доступа к журналу аудита.")
+        info = QLabel(
+            "Первый запуск: задайте пароль для доступа к журналу аудита."
+            if first_run
+            else "Введите пароль для доступа к журналу аудита."
+        )
         info.setWordWrap(True)
         lay.addRow(info)
         self.pw = QLineEdit()
@@ -132,15 +170,29 @@ class PasswordDialog(QDialog):
             wait = self.access.lockout_remaining()
             self.msg.setText("Неверный пароль" + (f". Блокировка на {wait} с." if wait else ""))
 
-# ======================================================================= процессы
-
 
 class ProcessModel(QAbstractTableModel):
-    COLS = ["Имя", "PID", "Пользователь", "ЦП, %", "Память", "Память, %", "Потоки",
-            "Состояние", "Запущен", "Командная строка"]
-    STATUS_RU = {"running": "выполняется", "sleeping": "ожидание", "disk-sleep": "ввод-вывод",
-                 "stopped": "приостановлен", "zombie": "зомби", "idle": "простой",
-                 "tracing-stop": "трассировка"}
+    COLS = (
+        "Имя",
+        "PID",
+        "Пользователь",
+        "ЦП, %",
+        "Память",
+        "Память, %",
+        "Потоки",
+        "Состояние",
+        "Запущен",
+        "Командная строка",
+    )
+    STATUS_RU: ClassVar[dict] = {
+        "running": "выполняется",
+        "sleeping": "ожидание",
+        "disk-sleep": "ввод-вывод",
+        "stopped": "приостановлен",
+        "zombie": "зомби",
+        "idle": "простой",
+        "tracing-stop": "трассировка",
+    }
 
     def __init__(self):
         super().__init__()
@@ -151,10 +203,10 @@ class ProcessModel(QAbstractTableModel):
         self.rows = rows
         self.endResetModel()
 
-    def rowCount(self, parent=QModelIndex()):
+    def rowCount(self, parent=None):
         return len(self.rows)
 
-    def columnCount(self, parent=QModelIndex()):
+    def columnCount(self, parent=None):
         return len(self.COLS)
 
     def headerData(self, section, orient, role=Qt.DisplayRole):
@@ -166,16 +218,34 @@ class ProcessModel(QAbstractTableModel):
         r = self.rows[idx.row()]
         c = idx.column()
         if role == Qt.DisplayRole:
-            return [r["name"], r["pid"], r["user"], f"{r['cpu']:.1f}", fmt_bytes(r["rss"]),
-                    f"{r['mem']:.1f}", r["threads"], self.STATUS_RU.get(r["status"], r["status"]),
-                    fmt_ts(r["started"]), r["cmd"]][c]
-        if role == Qt.UserRole:            # значение для сортировки
-            return [r["name"].lower(), r["pid"], r["user"], r["cpu"], r["rss"], r["mem"],
-                    r["threads"], r["status"], r["started"], r["cmd"]][c]
+            return [
+                r["name"],
+                r["pid"],
+                r["user"],
+                f"{r['cpu']:.1f}",
+                fmt_bytes(r["rss"]),
+                f"{r['mem']:.1f}",
+                r["threads"],
+                self.STATUS_RU.get(r["status"], r["status"]),
+                fmt_ts(r["started"]),
+                r["cmd"],
+            ][c]
+        if role == Qt.UserRole:
+            return [
+                r["name"].lower(),
+                r["pid"],
+                r["user"],
+                r["cpu"],
+                r["rss"],
+                r["mem"],
+                r["threads"],
+                r["status"],
+                r["started"],
+                r["cmd"],
+            ][c]
         if role == Qt.TextAlignmentRole and c in (1, 3, 4, 5, 6):
             return int(Qt.AlignRight | Qt.AlignVCenter)
         if role == Qt.BackgroundRole and c == 3:
-            # подсветка загрузки ЦП, как в «Диспетчере задач»
             a = min(1.0, r["cpu"] / 50)
             if a > 0.02:
                 return QBrush(QColor(255, 200, 60, int(40 + a * 140)))
@@ -219,11 +289,14 @@ class ProcessesTab(QWidget):
         bottom = QHBoxLayout()
         self.summary = QLabel()
         bottom.addWidget(self.summary, 1)
-        for text, slot in [("Свойства", self.properties), ("Трассировать (ptrace)", self.trace),
-                           ("Приостановить", lambda: self.signal(signal.SIGSTOP)),
-                           ("Продолжить", lambda: self.signal(signal.SIGCONT)),
-                           ("Завершить принудительно", lambda: self.signal(signal.SIGKILL)),
-                           ("Снять задачу", lambda: self.signal(signal.SIGTERM))]:
+        for text, slot in [
+            ("Свойства", self.properties),
+            ("Трассировать (ptrace)", self.trace),
+            ("Приостановить", lambda: self.signal(signal.SIGSTOP)),
+            ("Продолжить", lambda: self.signal(signal.SIGCONT)),
+            ("Завершить принудительно", lambda: self.signal(signal.SIGKILL)),
+            ("Снять задачу", lambda: self.signal(signal.SIGTERM)),
+        ]:
             b = QPushButton(text)
             b.clicked.connect(slot)
             bottom.addWidget(b)
@@ -244,8 +317,9 @@ class ProcessesTab(QWidget):
                     self.view.selectRow(r)
                     break
         cpu = psutil.cpu_percent(None)
-        self.summary.setText(f"Процессов: {len(procs)}   ЦП: {cpu:.0f}%   "
-                             f"Память: {psutil.virtual_memory().percent:.0f}%")
+        self.summary.setText(
+            f"Процессов: {len(procs)}   ЦП: {cpu:.0f}%   Память: {psutil.virtual_memory().percent:.0f}%"
+        )
 
     def selected_pid(self):
         idx = self.view.selectionModel().selectedRows(1) if self.view.selectionModel() else []
@@ -275,10 +349,17 @@ class ProcessesTab(QWidget):
         if pid is None:
             return
         name = self.selected_name()
-        names = {signal.SIGTERM: "Снять задачу", signal.SIGKILL: "Завершить принудительно",
-                 signal.SIGSTOP: "Приостановить", signal.SIGCONT: "Продолжить"}
-        if sig in (signal.SIGTERM, signal.SIGKILL) and QMessageBox.question(
-                self, APP_NAME, f"{names[sig]}: {name} (PID {pid})?") != QMessageBox.Yes:
+        names = {
+            signal.SIGTERM: "Снять задачу",
+            signal.SIGKILL: "Завершить принудительно",
+            signal.SIGSTOP: "Приостановить",
+            signal.SIGCONT: "Продолжить",
+        }
+        if (
+            sig in (signal.SIGTERM, signal.SIGKILL)
+            and QMessageBox.question(self, APP_NAME, f"{names[sig]}: {name} (PID {pid})?")
+            != QMessageBox.Yes
+        ):
             return
         try:
             os.kill(pid, sig)
@@ -318,13 +399,18 @@ class ProcessesTab(QWidget):
                 info["Состояние"] = p.status()
                 info["Запущен"] = fmt_ts(p.create_time())
                 info["Потоков"] = p.num_threads()
-                info["Память (RSS / VMS)"] = f"{fmt_bytes(p.memory_info().rss)} / {fmt_bytes(p.memory_info().vms)}"
+                info["Память (RSS / VMS)"] = (
+                    f"{fmt_bytes(p.memory_info().rss)} / {fmt_bytes(p.memory_info().vms)}"
+                )
                 ct = p.cpu_times()
                 info["Время ЦП (user / system)"] = f"{ct.user:.2f} с / {ct.system:.2f} с"
                 info["Приоритет (nice)"] = p.nice()
-                for key, fn in [("Исполняемый файл", p.exe), ("Рабочий каталог", p.cwd),
-                                ("Открытых файлов", lambda: len(p.open_files())),
-                                ("Сетевых соединений", lambda: len(p.connections()))]:
+                for key, fn in [
+                    ("Исполняемый файл", p.exe),
+                    ("Рабочий каталог", p.cwd),
+                    ("Открытых файлов", lambda: len(p.open_files())),
+                    ("Сетевых соединений", lambda: len(p.connections())),
+                ]:
                     try:
                         info[key] = fn()
                     except (psutil.AccessDenied, psutil.ZombieProcess):
@@ -350,12 +436,8 @@ class ProcessesTab(QWidget):
         d.resize(560, 0)
         d.exec_()
 
-# ======================================================================= производительность
-
 
 class Graph(QWidget):
-    """График истории значений (60 точек) в стиле «Диспетчера задач»."""
-
     def __init__(self, title, color, maximum=100.0, unit="%"):
         super().__init__()
         self.title, self.color, self.maximum, self.unit = title, QColor(color), maximum, unit
@@ -403,11 +485,11 @@ class Graph(QWidget):
         if self.auto:
             mx = max([1.0] + [max(s) for s, _ in series]) * 1.2
         p.setPen(QColor("#666666"))
-        p.drawText(w - 90, top - 4, 84, 14, Qt.AlignRight,
-                   f"{mx:.0f} {self.unit}" if self.unit else "")
+        p.drawText(w - 90, top - 4, 84, 14, Qt.AlignRight, f"{mx:.0f} {self.unit}" if self.unit else "")
         for vals, color in series:
-            pts = [QPointF(6 + (w - 12) * i / 59, bottom - gh * min(v, mx) / mx)
-                   for i, v in enumerate(vals)]
+            pts = [
+                QPointF(6 + (w - 12) * i / 59, bottom - gh * min(v, mx) / mx) for i, v in enumerate(vals)
+            ]
             path = QPainterPath()
             path.moveTo(pts[0])
             for pt in pts[1:]:
@@ -483,14 +565,20 @@ class PerformanceTab(QWidget):
             f"<b>{self.cpu_model}</b><br>Время работы: {up}   •   Средняя загрузка: "
             f"{la[0]:.2f} {la[1]:.2f} {la[2]:.2f}   •   Процессов: {nprocs}   •   Потоков: {nthreads}"
             f"<br>Частота: {(freq.current if freq else 0):.0f} МГц   •   Подкачка: "
-            f"{fmt_bytes(sw.used)} из {fmt_bytes(sw.total)}   •   Ядро: {platform.release()}")
-
-# ======================================================================= пользователи
+            f"{fmt_bytes(sw.used)} из {fmt_bytes(sw.total)}   •   Ядро: {platform.release()}"
+        )
 
 
 class UsersTab(QWidget):
-    COLS = ["Пользователь", "Процессов", "ЦП, %", "Память", "Сеансы", "Запущено за сегодня",
-            "Время работы приложений сегодня"]
+    COLS = (
+        "Пользователь",
+        "Процессов",
+        "ЦП, %",
+        "Память",
+        "Сеансы",
+        "Запущено за сегодня",
+        "Время работы приложений сегодня",
+    )
 
     def __init__(self, main):
         super().__init__()
@@ -515,9 +603,15 @@ class UsersTab(QWidget):
             a[2] += p["rss"]
         sessions = collections.Counter(u.name for u in psutil.users())
         today = dt.date.today().isoformat()
-        starts = dict(self.main.log.stats_by("user", {
-            "types": ["process_start"],
-            "ts_from": dt.datetime.combine(dt.date.today(), dt.time()).timestamp()}))
+        starts = dict(
+            self.main.log.stats_by(
+                "user",
+                {
+                    "types": ["process_start"],
+                    "ts_from": dt.datetime.combine(dt.date.today(), dt.time()).timestamp(),
+                },
+            )
+        )
         usage = {u["user"]: u for u in self.main.log.usage_by_user(today, today)}
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(agg))
@@ -531,7 +625,7 @@ class UsersTab(QWidget):
                     it = ro_item(str(dt.timedelta(seconds=int(v))), True)
                 elif col == 0:
                     it = ro_item(v)
-                else:                       # число в DisplayRole — сортировка по значению
+                else:
                     it = ro_item("", True)
                     it.setData(Qt.DisplayRole, v)
                 self.table.setItem(row, col, it)
@@ -545,15 +639,19 @@ class UsersTab(QWidget):
         self.main.tabs.setCurrentWidget(j)
         j.refresh()
 
-# ======================================================================= журнал
-
 
 class JournalTab(QWidget):
-    COLS = ["Время", "Важность", "Тип", "Пользователь", "PID", "Процесс", "Описание"]
-    GROUPS = [("Все типы", None), ("Процессы", ["process_*"]), ("Файлы", ["file_*"]),
-              ("Сеть", ["net_*"]), ("Аутентификация", ["auth", "auth_fail"]),
-              ("ptrace", ["syscall", "trace"]), ("Ресурсы", ["resource"]),
-              ("Служебные", ["system"])]
+    COLS = ("Время", "Важность", "Тип", "Пользователь", "PID", "Процесс", "Описание")
+    GROUPS = (
+        ("Все типы", None),
+        ("Процессы", ["process_*"]),
+        ("Файлы", ["file_*"]),
+        ("Сеть", ["net_*"]),
+        ("Аутентификация", ["auth", "auth_fail"]),
+        ("ptrace", ["syscall", "trace"]),
+        ("Ресурсы", ["resource"]),
+        ("Служебные", ["system"]),
+    )
 
     def __init__(self, main):
         super().__init__()
@@ -603,8 +701,12 @@ class JournalTab(QWidget):
         g.addWidget(self.use_to, 1, 6)
         g.addWidget(self.dt_to, 1, 7)
         btns = QHBoxLayout()
-        for text, slot in [("Найти", self.refresh), ("Сбросить", self.reset_and_refresh),
-                           ("Экспорт CSV…", self.export), ("Поиск в архиве…", self.open_archive)]:
+        for text, slot in [
+            ("Найти", self.refresh),
+            ("Сбросить", self.reset_and_refresh),
+            ("Экспорт CSV…", self.export),
+            ("Поиск в архиве…", self.open_archive),
+        ]:
             b = QPushButton(text)
             b.clicked.connect(slot)
             btns.addWidget(b)
@@ -644,10 +746,14 @@ class JournalTab(QWidget):
         self.user.setCurrentText(cur)
 
     def filters(self):
-        f = {"types": self.type.currentData(), "user": self.user.currentText().strip() or None,
-             "process": self.process.text().strip() or None,
-             "text": self.text.text().strip() or None, "min_severity": self.sev.currentData(),
-             "pid": self.pid_filter}
+        f = {
+            "types": self.type.currentData(),
+            "user": self.user.currentText().strip() or None,
+            "process": self.process.text().strip() or None,
+            "text": self.text.text().strip() or None,
+            "min_severity": self.sev.currentData(),
+            "pid": self.pid_filter,
+        }
         if self.use_from.isChecked():
             f["ts_from"] = self.dt_from.dateTime().toSecsSinceEpoch()
         if self.use_to.isChecked():
@@ -688,9 +794,15 @@ class JournalTab(QWidget):
         self.table.setRowCount(len(self.rows))
         for row, r in enumerate(self.rows):
             sev = r["severity"]
-            vals = [fmt_ts(r["ts"]), SEVERITY_RU.get(LEVEL_SEV.get(sev), sev),
-                    EVENT_TYPES.get(r["type"], r["type"]), r["user"], r["pid"], r["process"],
-                    r["summary"]]
+            vals = [
+                fmt_ts(r["ts"]),
+                SEVERITY_RU.get(LEVEL_SEV.get(sev), sev),
+                EVENT_TYPES.get(r["type"], r["type"]),
+                r["user"],
+                r["pid"],
+                r["process"],
+                r["summary"],
+            ]
             for col, v in enumerate(vals):
                 it = ro_item(v, col == 4)
                 if SEV_COLORS.get(sev):
@@ -703,27 +815,31 @@ class JournalTab(QWidget):
             return
         r = self.rows[rows[0].row()]
         det = r.get("details")
-        try:
+        with contextlib.suppress(TypeError, ValueError):
             det = json.dumps(json.loads(det), ensure_ascii=False, indent=2) if det else ""
-        except (TypeError, ValueError):
-            pass
         self.details.setPlainText(
             f"#{r['id']}  {fmt_ts(r['ts'])}  [{r['type']}]  важность: "
             f"{LEVEL_SEV.get(r['severity'])}\nПользователь: {r['user']}   PID: {r['pid']}   "
-            f"Процесс: {r['process']}\n{r['summary']}\n\n{det}\n\nHMAC: {r.get('chain')}")
+            f"Процесс: {r['process']}\n{r['summary']}\n\n{det}\n\nHMAC: {r.get('chain')}"
+        )
 
     def on_new_events(self, _batch):
         self._dirty = True
 
     def tick(self):
-        """Вызывается раз в 2 с: автообновление, если вкладка открыта."""
-        if self._dirty and self.live.isChecked() and not self.archive_path and self.isVisible() \
-                and not self.table.selectionModel().selectedRows():
+        if (
+            self._dirty
+            and self.live.isChecked()
+            and not self.archive_path
+            and self.isVisible()
+            and not self.table.selectionModel().selectedRows()
+        ):
             self.refresh()
 
     def export(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Экспорт событий",
-                                              f"sysaudit-events-{dt.date.today()}.csv", "CSV (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Экспорт событий", f"sysaudit-events-{dt.date.today()}.csv", "CSV (*.csv)"
+        )
         if not path:
             return
         rows = self.rows if self.archive_path else self.main.log.query(self.filters(), limit=1_000_000)
@@ -740,15 +856,14 @@ class JournalTab(QWidget):
         if not ok:
             return
         idx = items.index(item)
-        self.archive_path = None if idx == 0 else os.path.join(self.main.log.archive_dir,
-                                                                arch[idx - 1][0])
+        self.archive_path = (
+            None if idx == 0 else os.path.join(self.main.log.archive_dir, arch[idx - 1][0])
+        )
         self.refresh()
-
-# ======================================================================= трассировка
 
 
 class TraceTab(QWidget):
-    COLS = ["Время", "TID", "Вызов", "Аргументы", "Результат"]
+    COLS = ("Время", "TID", "Вызов", "Аргументы", "Результат")
     MAX_ROWS = 5000
 
     def __init__(self, main):
@@ -776,8 +891,10 @@ class TraceTab(QWidget):
         g.addWidget(self.pid, 1, 1)
         g.addWidget(self.b_attach, 1, 2)
         g.addWidget(self.decode, 2, 1)
-        self.b_stop.setToolTip("При подключении по PID процесс продолжит работу. "
-                               "Команда, запущенная трассировщиком, будет завершена.")
+        self.b_stop.setToolTip(
+            "При подключении по PID процесс продолжит работу. "
+            "Команда, запущенная трассировщиком, будет завершена."
+        )
         g.addWidget(self.b_stop, 2, 2)
         self.state = QLabel(self.permission_hint())
         self.state.setWordWrap(True)
@@ -814,26 +931,41 @@ class TraceTab(QWidget):
 
     @staticmethod
     def permission_hint():
-        scope = "нет Yama"
+        scope = "неизвестно"
         try:
             with open("/proc/sys/kernel/yama/ptrace_scope") as f:
                 scope = f.read().strip()
         except OSError:
             pass
-        caps = "CAP_SYS_PTRACE есть" if "CAP_SYS_PTRACE" in current_caps() else "CAP_SYS_PTRACE нет"
-        return (f"ptrace_scope = {scope}; {caps}. Запуск команды работает всегда; подключение к "
-                "чужому процессу требует CAP_SYS_PTRACE (root) или ptrace_scope = 0. "
-                "Важные вызовы (execve, unlink, connect, setuid…) записываются в журнал.")
+        capable = "CAP_SYS_PTRACE" in current_caps()
+        status = f"ptrace_scope = {scope}. У SysAudit {'есть' if capable else 'нет'} CAP_SYS_PTRACE. "
+        if scope == "3":
+            return status + "Ядро запрещает оба режима трассировки."
+        if scope == "2" and not capable:
+            return status + "Для обоих режимов требуется CAP_SYS_PTRACE."
+        if scope == "1" and not capable:
+            return status + (
+                "По умолчанию можно подключаться только к потомкам SysAudit. "
+                "Отдельно запущенный процесс может явно разрешить подключение. "
+                "Для подключения к другим PID доступен запрос прав через Polkit "
+                "при системной установке SysAudit."
+            )
+        return status + "Проверьте права на процесс и не подключён ли уже другой отладчик."
 
-    def _start(self, **kw):
+    def _start(self, admin=False, **kw):
         if self.tracer and self.tracer.is_alive():
             return
         self.table.setRowCount(0)
         self.stats.setRowCount(0)
         self.q = queue.Queue()
-        self.tracer = SyscallTracer(on_record=self.q.put, emit=self.main.emit,
-                                    on_finish=self.main.bridge.trace_done.emit,
-                                    decode_paths=self.decode.isChecked(), **kw)
+        tracer_class = AdminTracer if admin else SyscallTracer
+        self.tracer = tracer_class(
+            on_record=self.q.put,
+            emit=self.main.emit,
+            on_finish=self.main.bridge.trace_done.emit,
+            decode_paths=self.decode.isChecked(),
+            **kw,
+        )
         self.tracer.start()
         self.b_stop.setEnabled(True)
         self.b_run.setEnabled(False)
@@ -842,6 +974,7 @@ class TraceTab(QWidget):
 
     def run_cmd(self):
         import shlex
+
         try:
             argv = shlex.split(self.cmd.text())
         except ValueError as e:
@@ -855,6 +988,10 @@ class TraceTab(QWidget):
         if pid <= 1 or pid == os.getpid():
             QMessageBox.warning(self, APP_NAME, "Укажите PID другого процесса")
             return
+        try:
+            self.attach_started = start_time(pid)
+        except OSError:
+            self.attach_started = None
         self._start(pid=pid)
 
     def stop(self):
@@ -867,10 +1004,43 @@ class TraceTab(QWidget):
         self.b_run.setEnabled(True)
         self.b_attach.setEnabled(True)
         if summary.get("error"):
-            self.state.setText(f"Ошибка: {summary['error']}\n{self.permission_hint()}")
+            message = f"Ошибка: {summary['error']}"
+            if summary.get("attach_denied"):
+                pid = summary["pid"]
+                message = f"Ядро отклонило подключение к PID {pid} (PTRACE_ATTACH).\n{summary['error']}"
+                if isinstance(self.tracer, AdminTracer):
+                    message += (
+                        "\nОтказ даже с правами администратора. Проверьте TracerPid и ограничения ядра."
+                    )
+                elif self.tracer.command is None and "CAP_SYS_PTRACE" not in current_caps():
+                    if not self.attach_started:
+                        message += "\nНе удалось проверить время запуска процесса. Обновите список PID."
+                    elif not os.path.isfile(HELPER):
+                        message += (
+                            "\nДля запроса прав установите SysAudit командой sudo ./install.sh --system."
+                        )
+                    elif not os.access(PKEXEC, os.X_OK):
+                        message += "\nДля запроса прав установите pkexec."
+                    elif (
+                        QMessageBox.question(
+                            self,
+                            APP_NAME,
+                            f"Нет доступа к PID {pid}. Повторить подключение "
+                            "с правами администратора через Polkit? Права получит только трассировщик.",
+                            QMessageBox.Yes | QMessageBox.No,
+                            QMessageBox.No,
+                        )
+                        == QMessageBox.Yes
+                    ):
+                        self._start(admin=True, pid=pid, started=self.attach_started)
+                        return
+                else:
+                    message += "\n" + self.permission_hint()
+            self.state.setText(message)
         else:
-            self.state.setText(f"Готово: PID {summary['pid']}, вызовов {summary['total']}, "
-                               f"{summary['duration']} с")
+            self.state.setText(
+                f"Готово: PID {summary['pid']}, вызовов {summary['total']}, {summary['duration']} с"
+            )
 
     def tick(self):
         if not self.tracer:
@@ -882,23 +1052,28 @@ class TraceTab(QWidget):
         except queue.Empty:
             pass
         needle = self.filter.text().strip().lower()
-        recs = [r for r in recs if (not needle or needle in r["name"]) and
-                (not self.only_err.isChecked() or -4096 < r["ret"] < 0)]
+        recs = [
+            r
+            for r in recs
+            if (not needle or needle in r["name"])
+            and (not self.only_err.isChecked() or -4096 < r["ret"] < 0)
+        ]
         if recs:
             start = self.table.rowCount()
             self.table.setRowCount(min(self.MAX_ROWS, start + len(recs)))
-            if start + len(recs) > self.MAX_ROWS:   # держим только последние строки
+            if start + len(recs) > self.MAX_ROWS:
                 shift = start + len(recs) - self.MAX_ROWS
                 for _ in range(min(shift, start)):
                     self.table.removeRow(0)
-                start = self.table.rowCount() - len(recs[-self.MAX_ROWS:])
-                recs = recs[-self.MAX_ROWS:]
+                start = self.table.rowCount() - len(recs[-self.MAX_ROWS :])
+                recs = recs[-self.MAX_ROWS :]
                 self.table.setRowCount(start + len(recs))
             for i, r in enumerate(recs):
                 ret = r["ret"]
                 rtxt = str(ret)
                 if -4096 < ret < 0:
                     import errno
+
                     rtxt = f"-1 {errno.errorcode.get(-ret, '')}"
                 for col, v in enumerate([fmt_ts(r["ts"], False), r["tid"], r["name"], r["args"], rtxt]):
                     it = ro_item(v, col in (1, 4))
@@ -913,15 +1088,20 @@ class TraceTab(QWidget):
             self.stats.setItem(row, 1, ro_item(n, True))
             self.stats.setItem(row, 2, ro_item(t.errors.get(name, 0), True))
 
-# ======================================================================= оповещения
-
 
 class RuleDialog(QDialog):
     def __init__(self, rule=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Правило оповещения")
-        rule = rule or {"name": "", "event_type": "*", "contains": "", "user": "",
-                        "min_severity": "info", "actions": ["internal"], "enabled": True}
+        rule = rule or {
+            "name": "",
+            "event_type": "*",
+            "contains": "",
+            "user": "",
+            "min_severity": "info",
+            "actions": ["internal"],
+            "enabled": True,
+        }
         f = QFormLayout(self)
         self.name = QLineEdit(rule["name"])
         self.etype = QComboBox()
@@ -954,12 +1134,15 @@ class RuleDialog(QDialog):
         f.addRow(bb)
 
     def rule(self):
-        return {"name": self.name.text().strip() or "Без названия",
-                "event_type": self.etype.currentText().strip() or "*",
-                "contains": self.contains.text().strip(), "user": self.user.text().strip(),
-                "min_severity": self.sev.currentData(),
-                "actions": [k for k, cb in self.ch.items() if cb.isChecked()] or ["internal"],
-                "enabled": self.enabled.isChecked()}
+        return {
+            "name": self.name.text().strip() or "Без названия",
+            "event_type": self.etype.currentText().strip() or "*",
+            "contains": self.contains.text().strip(),
+            "user": self.user.text().strip(),
+            "min_severity": self.sev.currentData(),
+            "actions": [k for k, cb in self.ch.items() if cb.isChecked()] or ["internal"],
+            "enabled": self.enabled.isChecked(),
+        }
 
 
 class AlertsTab(QWidget):
@@ -972,14 +1155,18 @@ class AlertsTab(QWidget):
         rules_box = QGroupBox("Правила оповещений")
         rl = QVBoxLayout(rules_box)
         self.rules = QTableWidget(0, 6)
-        self.rules.setHorizontalHeaderLabels(["Вкл.", "Название", "Тип события", "Условие",
-                                              "Важность ≥", "Каналы"])
+        self.rules.setHorizontalHeaderLabels(
+            ["Вкл.", "Название", "Тип события", "Условие", "Важность ≥", "Каналы"]
+        )
         setup_table(self.rules)
         self.rules.cellDoubleClicked.connect(lambda r, c: self.edit_rule())
         rl.addWidget(self.rules)
         rb = QHBoxLayout()
-        for text, slot in [("Добавить…", self.add_rule), ("Изменить…", self.edit_rule),
-                           ("Удалить", self.del_rule)]:
+        for text, slot in [
+            ("Добавить…", self.add_rule),
+            ("Изменить…", self.edit_rule),
+            ("Удалить", self.del_rule),
+        ]:
             b = QPushButton(text)
             b.clicked.connect(slot)
             rb.addWidget(b)
@@ -1031,8 +1218,11 @@ class AlertsTab(QWidget):
         sb = QHBoxLayout()
         sb.addWidget(self.save_pw)
         sb.addStretch(1)
-        for text, slot in [("Определить сервер по адресу", self.guess), ("Сохранить", self.save_smtp),
-                           ("Отправить тестовое письмо", self.test_mail)]:
+        for text, slot in [
+            ("Определить сервер по адресу", self.guess),
+            ("Сохранить", self.save_smtp),
+            ("Отправить тестовое письмо", self.test_mail),
+        ]:
             b = QPushButton(text)
             b.clicked.connect(slot)
             sb.addWidget(b)
@@ -1065,11 +1255,25 @@ class AlertsTab(QWidget):
         rules = self.main.cfg["alert_rules"]
         self.rules.setRowCount(len(rules))
         for row, r in enumerate(rules):
-            cond = " и ".join(x for x in [f"содержит «{r['contains']}»" if r.get("contains") else "",
-                                          f"user={r['user']}" if r.get("user") else ""] if x) or "—"
-            vals = ["✔" if r.get("enabled", True) else "", r["name"], r.get("event_type", "*"), cond,
-                    SEVERITY_RU[r.get("min_severity", "info")],
-                    ", ".join(CHANNELS.get(a, a) for a in r.get("actions", []))]
+            cond = (
+                " и ".join(
+                    x
+                    for x in [
+                        f"содержит «{r['contains']}»" if r.get("contains") else "",
+                        f"user={r['user']}" if r.get("user") else "",
+                    ]
+                    if x
+                )
+                or "—"
+            )
+            vals = [
+                "✔" if r.get("enabled", True) else "",
+                r["name"],
+                r.get("event_type", "*"),
+                cond,
+                SEVERITY_RU[r.get("min_severity", "info")],
+                ", ".join(CHANNELS.get(a, a) for a in r.get("actions", [])),
+            ]
             for col, v in enumerate(vals):
                 self.rules.setItem(row, col, ro_item(v))
 
@@ -1112,12 +1316,17 @@ class AlertsTab(QWidget):
         self.security.setCurrentText(sec)
 
     def smtp_cfg(self):
-        return {"host": self.host.text().strip(), "port": self.port.value(),
-                "security": self.security.currentText(), "user": self.login.text().strip(),
-                "sender": self.sender.text().strip(),
-                "recipients": [x.strip() for x in self.recipients.text().replace(";", ",").split(",")
-                               if x.strip()],
-                "save_password": self.save_pw.isChecked()}
+        return {
+            "host": self.host.text().strip(),
+            "port": self.port.value(),
+            "security": self.security.currentText(),
+            "user": self.login.text().strip(),
+            "sender": self.sender.text().strip(),
+            "recipients": [
+                x.strip() for x in self.recipients.text().replace(";", ",").split(",") if x.strip()
+            ],
+            "save_password": self.save_pw.isChecked(),
+        }
 
     def save_smtp(self):
         self.main.cfg["smtp"] = self.smtp_cfg()
@@ -1135,9 +1344,12 @@ class AlertsTab(QWidget):
         self.save_smtp()
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            mailer.send_simple(self.main.cfg["smtp"], self.password.text(),
-                               f"[{APP_NAME}] Тестовое письмо",
-                               f"Проверка оповещений {APP_NAME} с хоста {os.uname().nodename}.")
+            mailer.send_simple(
+                self.main.cfg["smtp"],
+                self.password.text(),
+                f"[{APP_NAME}] Тестовое письмо",
+                f"Проверка оповещений {APP_NAME} с хоста {os.uname().nodename}.",
+            )
             QMessageBox.information(self, APP_NAME, "Письмо отправлено")
         except Exception as e:
             QMessageBox.warning(self, APP_NAME, f"Не удалось отправить письмо:\n{e}")
@@ -1154,12 +1366,8 @@ class AlertsTab(QWidget):
                     it.setBackground(SEV_COLORS[2])
                 self.history.setItem(i, col, it)
 
-# ======================================================================= отчёты
-
 
 class SendChartsDialog(QDialog):
-    """Отправка диаграмм на почту прямо из программы (то же делает scripts/send_charts.py)."""
-
     def __init__(self, cfg, password, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Отправить диаграммы по почте")
@@ -1185,7 +1393,7 @@ class SendChartsDialog(QDialog):
 
 
 class ReportsTab(QWidget):
-    PERIODS = [("Сегодня", 1), ("7 дней", 7), ("30 дней", 30), ("Всё время", 0)]
+    PERIODS = (("Сегодня", 1), ("7 дней", 7), ("30 дней", 30), ("Всё время", 0))
 
     def __init__(self, main):
         super().__init__()
@@ -1202,9 +1410,12 @@ class ReportsTab(QWidget):
         top.addWidget(self.period)
         top.addWidget(self.human)
         top.addStretch(1)
-        for text, slot in [("Обновить", self.refresh), ("HTML-отчёт…", self.save_html),
-                           ("Сохранить диаграммы (PNG)…", self.save_png),
-                           ("Отправить диаграммы по почте…", self.send_mail)]:
+        for text, slot in [
+            ("Обновить", self.refresh),
+            ("HTML-отчёт…", self.save_html),
+            ("Сохранить диаграммы (PNG)…", self.save_png),
+            ("Отправить диаграммы по почте…", self.send_mail),
+        ]:
             b = QPushButton(text)
             b.clicked.connect(slot)
             top.addWidget(b)
@@ -1235,7 +1446,30 @@ class ReportsTab(QWidget):
         self.canvas_box = QWidget()
         self.canvas_lay = QVBoxLayout(self.canvas_box)
         self.canvas = None
-        split.addWidget(self.canvas_box)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.canvas_box)
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.pager = QWidget()
+        nav = QHBoxLayout(self.pager)
+        nav.setContentsMargins(0, 0, 0, 0)
+        self.prev_page = QPushButton("← Назад")
+        self.next_page = QPushButton("Вперёд →")
+        self.page_info = QLabel()
+        nav.addStretch()
+        nav.addWidget(self.prev_page)
+        nav.addWidget(self.page_info)
+        nav.addWidget(self.next_page)
+        nav.addStretch()
+        self.page = 0
+        self.prev_page.clicked.connect(lambda: self.show_chart(0, self.page - 1))
+        self.next_page.clicked.connect(lambda: self.show_chart(0, self.page + 1))
+        self.pager.hide()
+        layout.addWidget(self.pager)
+        layout.addWidget(scroll, 1)
+        split.addWidget(panel)
         split.setSizes([240, 900])
         lay.addWidget(split, 1)
         self.list.currentRowChanged.connect(self.show_chart)
@@ -1245,34 +1479,59 @@ class ReportsTab(QWidget):
     def refresh(self):
         self.data = reports.collect(self.main.log, self.period.currentData(), self.human.isChecked())
         d = self.data
-        tiles = [("Всего событий", d["total"])] + [(SEVERITY_RU.get(s, s), n) for s, n in d["by_severity"]]
+        tiles = [("Всего событий", d["total"])] + [
+            (SEVERITY_RU.get(s, s), n) for s, n in d["by_severity"]
+        ]
         top_app = d["apps_wall"][0]["app"] if d["apps_wall"] else "—"
         tiles.append(("Дольше всех работает", top_app))
-        self.tiles.setText("&nbsp;&nbsp;".join(
-            f"<span style='color:#666'>{t}:</span> <b style='font-size:15px'>{v}</b>" for t, v in tiles))
+        self.tiles.setText(
+            "&nbsp;&nbsp;".join(
+                f"<span style='color:#666'>{t}:</span> <b style='font-size:15px'>{v}</b>"
+                for t, v in tiles
+            )
+        )
         self.show_chart(max(0, self.list.currentRow()))
 
-    def show_chart(self, row):
+    def show_chart(self, row, page=0):
         if self.data is None or row < 0:
             return
-        key, title, fn = reports.CHARTS[row]
-        fig = fn(self.data, size=(8, 4.8))
+        key, _, draw_chart = reports.CHARTS[row]
+        data = self.data
+        per_page = 10
+        apps = data["apps_wall"]
+        pages = max(1, (len(apps) + per_page - 1) // per_page)
+        self.pager.setVisible(key == "app_time" and pages > 1)
+        if key == "app_time":
+            self.page = max(0, min(page, pages - 1))
+            start = self.page * per_page
+            end = min(start + per_page, len(apps))
+            data = dict(data, apps_wall=apps[start:end])
+            self.page_info.setText(f"{start + 1}–{end} из {len(apps)}")
+            self.prev_page.setEnabled(self.page > 0)
+            self.next_page.setEnabled(self.page + 1 < pages)
+        fig = draw_chart(data, size=(8, 4.8))
         if self.canvas:
             self.canvas_lay.removeWidget(self.canvas)
             self.canvas.setParent(None)
             self.canvas.deleteLater()
         self.canvas = FigureCanvas(fig)
+        if key == "app_time":
+            self.canvas.setMinimumSize(780, 480)
         self.canvas_lay.addWidget(self.canvas)
 
     def checked_keys(self):
-        return [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())
-                if self.list.item(i).checkState() == Qt.Checked]
+        return [
+            self.list.item(i).data(Qt.UserRole)
+            for i in range(self.list.count())
+            if self.list.item(i).checkState() == Qt.Checked
+        ]
 
     def save_html(self):
         if self.data is None:
             self.refresh()
-        path, _ = QFileDialog.getSaveFileName(self, "HTML-отчёт",
-                                              f"sysaudit-report-{dt.date.today()}.html", "HTML (*.html)")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "HTML-отчёт", f"sysaudit-report-{dt.date.today()}.html", "HTML (*.html)"
+        )
         if path:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(reports.html_report(self.data, self.main.log))
@@ -1309,12 +1568,18 @@ class ReportsTab(QWidget):
             self.refresh()
             files = reports.save_charts(self.data, folder, keys)
             refused = charts_mail.send_charts(
-                d.sender.text().strip(), d.password.text(), to, files, d.subject.text(),
+                d.sender.text().strip(),
+                d.password.text(),
+                to,
+                files,
+                d.subject.text(),
                 charts_mail.load_manifest(folder),
-                host=smtp["host"] if same else None, port=smtp.get("port") if same else None,
+                host=smtp["host"] if same else None,
+                port=smtp.get("port") if same else None,
                 security=smtp.get("security") if same else None,
                 login=(smtp.get("user") or None) if same else None,
-                eventlog=self.main.log if d.logs.isChecked() else None)
+                eventlog=self.main.log if d.logs.isChecked() else None,
+            )
             if refused:
                 QMessageBox.warning(self, APP_NAME, "SMTP отклонил адреса: " + ", ".join(refused))
                 return
@@ -1324,8 +1589,6 @@ class ReportsTab(QWidget):
             QMessageBox.warning(self, APP_NAME, f"Ошибка отправки:\n{e}")
         finally:
             QApplication.restoreOverrideCursor()
-
-# ======================================================================= настройки
 
 
 class SettingsTab(QWidget):
@@ -1339,13 +1602,15 @@ class SettingsTab(QWidget):
         mon = QGroupBox("Источники событий")
         mf = QFormLayout(mon)
         self.checks = {}
-        for key, title in [("process_monitor", "Процессы (запуск/завершение, учёт времени)"),
-                           ("proc_connector", "Каждый exec() через netlink (нужен root)"),
-                           ("file_monitor", "Изменения файлов (inotify)"),
-                           ("net_monitor", "Сетевые соединения"),
-                           ("net_ignore_loopback", "  не учитывать соединения с localhost"),
-                           ("journal_monitor", "Системный журнал (вход, sudo, ssh)"),
-                           ("write_syslog", "Дублировать важные события в syslog")]:
+        for key, title in [
+            ("process_monitor", "Процессы (запуск/завершение, учёт времени)"),
+            ("proc_connector", "Каждый exec() через netlink (нужен root)"),
+            ("file_monitor", "Изменения файлов (inotify)"),
+            ("net_monitor", "Сетевые соединения"),
+            ("net_ignore_loopback", "  не учитывать соединения с localhost"),
+            ("journal_monitor", "Системный журнал (вход, sudo, ssh)"),
+            ("write_syslog", "Дублировать важные события в syslog"),
+        ]:
             cb = QCheckBox(title)
             cb.setChecked(bool(c.get(key, True)))
             self.checks[key] = cb
@@ -1396,11 +1661,13 @@ class SettingsTab(QWidget):
         rf = QFormLayout(rot)
         r = c["rotation"]
         self.rot = {}
-        for key, title, lo, hi in [("max_events", "Макс. событий в БД:", 1000, 100_000_000),
-                                   ("max_db_mb", "Макс. размер БД, МБ:", 1, 100000),
-                                   ("retention_days", "Хранить в БД, дней:", 1, 3650),
-                                   ("max_archives", "Хранить архивов:", 1, 1000),
-                                   ("check_interval", "Проверка каждые, с:", 10, 86400)]:
+        for key, title, lo, hi in [
+            ("max_events", "Макс. событий в БД:", 1000, 100_000_000),
+            ("max_db_mb", "Макс. размер БД, МБ:", 1, 100000),
+            ("retention_days", "Хранить в БД, дней:", 1, 3650),
+            ("max_archives", "Хранить архивов:", 1, 1000),
+            ("check_interval", "Проверка каждые, с:", 10, 86400),
+        ]:
             sb = QSpinBox()
             sb.setRange(lo, hi)
             sb.setValue(int(r.get(key, lo)))
@@ -1414,10 +1681,12 @@ class SettingsTab(QWidget):
         self.sec_info.setWordWrap(True)
         self.sec_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
         sl.addWidget(self.sec_info)
-        for text, slot in [("Проверить целостность журнала (HMAC)", self.verify),
-                           ("Проверить права на файлы данных", self.check_perms),
-                           ("Ротация сейчас", self.rotate_now),
-                           ("Сменить пароль…", self.change_password)]:
+        for text, slot in [
+            ("Проверить целостность журнала (HMAC)", self.verify),
+            ("Проверить права на файлы данных", self.check_perms),
+            ("Ротация сейчас", self.rotate_now),
+            ("Сменить пароль…", self.change_password),
+        ]:
             b = QPushButton(text)
             b.clicked.connect(slot)
             sl.addWidget(b)
@@ -1448,7 +1717,8 @@ class SettingsTab(QWidget):
             f"Каталог данных: {c.data_dir} (права 0700, файлы 0600)<br>"
             f"Процесс: UID {os.getuid()}, EUID {os.geteuid()}; capabilities: {caps}<br>"
             f"Журнал: {fmt_bytes(self.main.log.db_size())}, событий: {self.main.log.count()}<br>"
-            "Пароли и токены в командных строках маскируются; записи защищены цепочкой HMAC-SHA256.")
+            "Пароли и токены в командных строках маскируются; записи защищены цепочкой HMAC-SHA256."
+        )
         arch = self.main.log.list_archives()
         self.archives.setRowCount(len(arch))
         for i, (n, s, m) in enumerate(arch):
@@ -1481,23 +1751,29 @@ class SettingsTab(QWidget):
         if ok:
             QMessageBox.information(self, APP_NAME, f"Проверено записей: {n}. Целостность не нарушена.")
         else:
-            QMessageBox.critical(self, APP_NAME, f"Нарушена целостность журнала!\n"
-                                                 f"Первая некорректная запись: id={bad} "
-                                                 f"(проверено до неё: {n}).")
+            QMessageBox.critical(
+                self,
+                APP_NAME,
+                f"Нарушена целостность журнала!\n"
+                f"Первая некорректная запись: id={bad} "
+                f"(проверено до неё: {n}).",
+            )
             self.main.log_action(f"Обнаружено нарушение целостности журнала (id={bad})", "critical")
 
     def check_perms(self):
         w = check_permissions(self.main.cfg.data_dir)
-        QMessageBox.information(self, APP_NAME, "\n".join(w) if w else
-                                "Права в порядке: данные доступны только владельцу.")
+        QMessageBox.information(
+            self, APP_NAME, "\n".join(w) if w else "Права в порядке: данные доступны только владельцу."
+        )
 
     def rotate_now(self):
         if self.main.collector:
             msg = self.main.collector.rotate_now()
         else:
             r = self.main.cfg["rotation"]
-            path, n = self.main.log.rotate(r["max_events"], r["max_db_mb"], r["retention_days"],
-                                           r["max_archives"], force=True)
+            path, n = self.main.log.rotate(
+                r["max_events"], r["max_db_mb"], r["retention_days"], r["max_archives"], force=True
+            )
             msg = f"В архив перенесено {n} событий" if path else "Ротация не требуется"
         self.refresh_info()
         QMessageBox.information(self, APP_NAME, msg)
@@ -1505,8 +1781,6 @@ class SettingsTab(QWidget):
     def change_password(self):
         if PasswordDialog(self.main.access, first_run=False, parent=self).exec_():
             PasswordDialog(self.main.access, first_run=True, parent=self).exec_()
-
-# ======================================================================= главное окно
 
 
 class MainWindow(QMainWindow):
@@ -1529,17 +1803,25 @@ class MainWindow(QMainWindow):
         self.alerts_tab = AlertsTab(self)
         self.reports_tab = ReportsTab(self)
         self.settings_tab = SettingsTab(self)
-        for w, t in [(self.proc_tab, "Процессы"), (self.perf_tab, "Производительность"),
-                     (self.users_tab, "Пользователи"), (self.journal_tab, "Журнал событий"),
-                     (self.trace_tab, "Трассировка"), (self.alerts_tab, "Оповещения"),
-                     (self.reports_tab, "Отчёты"), (self.settings_tab, "Настройки")]:
+        for w, t in [
+            (self.proc_tab, "Процессы"),
+            (self.perf_tab, "Производительность"),
+            (self.users_tab, "Пользователи"),
+            (self.journal_tab, "Журнал событий"),
+            (self.trace_tab, "Трассировка"),
+            (self.alerts_tab, "Оповещения"),
+            (self.reports_tab, "Отчёты"),
+            (self.settings_tab, "Настройки"),
+        ]:
             self.tabs.addTab(w, t)
         self.setCentralWidget(self.tabs)
         self.tabs.currentChanged.connect(self.tab_changed)
 
         tb = self.addToolBar("Сбор")
         tb.setMovable(False)
-        self.act_toggle = QAction("Остановить сбор" if collector and collector.running else "Запустить сбор", self)
+        self.act_toggle = QAction(
+            "Остановить сбор" if collector and collector.running else "Запустить сбор", self
+        )
         self.act_toggle.triggered.connect(self.toggle_collector)
         self.act_toggle.setEnabled(collector is not None)
         tb.addAction(self.act_toggle)
@@ -1579,21 +1861,40 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(100, self.tick)
         QTimer.singleShot(200, self.journal_tab.refresh)
 
-    # ------------------------------------------------------------ данные
     def snapshot(self):
         ncpu = psutil.cpu_count() or 1
         rows, threads = [], 0
-        for p in psutil.process_iter(["pid", "name", "username", "cpu_percent", "memory_info",
-                                      "memory_percent", "num_threads", "status", "create_time",
-                                      "cmdline"]):
+        for p in psutil.process_iter(
+            [
+                "pid",
+                "name",
+                "username",
+                "cpu_percent",
+                "memory_info",
+                "memory_percent",
+                "num_threads",
+                "status",
+                "create_time",
+                "cmdline",
+            ]
+        ):
             i = p.info
             mi = i["memory_info"]
             threads += i["num_threads"] or 0
-            rows.append({"pid": i["pid"], "name": i["name"] or "?", "user": i["username"] or "?",
-                         "cpu": (i["cpu_percent"] or 0.0) / ncpu, "rss": mi.rss if mi else 0,
-                         "mem": i["memory_percent"] or 0.0, "threads": i["num_threads"] or 0,
-                         "status": i["status"] or "", "started": i["create_time"] or 0,
-                         "cmd": " ".join(i["cmdline"] or [])})
+            rows.append(
+                {
+                    "pid": i["pid"],
+                    "name": i["name"] or "?",
+                    "user": i["username"] or "?",
+                    "cpu": (i["cpu_percent"] or 0.0) / ncpu,
+                    "rss": mi.rss if mi else 0,
+                    "mem": i["memory_percent"] or 0.0,
+                    "threads": i["num_threads"] or 0,
+                    "status": i["status"] or "",
+                    "started": i["create_time"] or 0,
+                    "cmd": " ".join(i["cmdline"] or []),
+                }
+            )
         return rows, threads
 
     def tick(self):
@@ -1613,7 +1914,8 @@ class MainWindow(QMainWindow):
             mons = " | " + ", ".join(f"{t}: {s}" for t, s in c.status())
         self.status_label.setText(
             f"Сбор: {state} | записано: {c.written if c else 0} | БД: {fmt_bytes(self.log.db_size())}"
-            f" | оповещений: {self.unread_alerts}{mons}")
+            f" | оповещений: {self.unread_alerts}{mons}"
+        )
 
     def tab_changed(self, _):
         w = self.tabs.currentWidget()
@@ -1647,24 +1949,30 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(500, self.alerts_tab.refresh_history)
 
     def emit(self, ev):
-        """Запись события из GUI (действия пользователя, трассировка)."""
         if self.collector and self.collector.running:
             self.collector.emit(ev)
         else:
             try:
                 self.log.add_events([ev])
             except Exception:
-                pass
+                logging.getLogger(__name__).exception("Не удалось записать событие интерфейса")
 
     def log_action(self, summary, severity="notice", pid=None, process=None):
-        self.emit({"type": "system", "severity": severity, "pid": pid, "process": process,
-                   "user": psutil.Process().username(), "summary": f"[GUI] {summary}"})
+        self.emit(
+            {
+                "type": "system",
+                "severity": severity,
+                "pid": pid,
+                "process": process,
+                "user": psutil.Process().username(),
+                "summary": f"[GUI] {summary}",
+            }
+        )
         self.status(summary)
 
     def status(self, text):
         self.statusBar().showMessage(text, 10000)
 
-    # ------------------------------------------------------------ управление
     def toggle_collector(self):
         if not self.collector:
             return
@@ -1696,9 +2004,13 @@ class MainWindow(QMainWindow):
         self.show()
 
     def about(self):
-        QMessageBox.about(self, APP_NAME, f"<b>{APP_NAME} {__version__}</b><br>Инструмент аудита и "
-                          "мониторинга Linux: процессы, файлы, сеть, вход в систему, ptrace, "
-                          "журнал с ротацией и контролем целостности, оповещения, отчёты.")
+        QMessageBox.about(
+            self,
+            APP_NAME,
+            f"<b>{APP_NAME} {__version__}</b><br>Инструмент аудита и "
+            "мониторинга Linux: процессы, файлы, сеть, вход в систему, ptrace, "
+            "журнал с ротацией и контролем целостности, оповещения, отчёты.",
+        )
 
     def closeEvent(self, e):
         self.timer.stop()
@@ -1728,9 +2040,13 @@ def run_gui(cfg, collect=True):
         return 1
     collector = Collector(cfg, log) if collect else None
     if os.geteuid() == 0:
-        QMessageBox.warning(None, APP_NAME, "Интерфейс запущен от root. Рекомендуется запускать "
-                            "сбор службой (sysaudit-daemon с понижением привилегий), а интерфейс — "
-                            "от обычного пользователя.")
+        QMessageBox.warning(
+            None,
+            APP_NAME,
+            "Интерфейс запущен от root. Рекомендуется запускать "
+            "сбор службой (sysaudit-daemon с понижением привилегий), а интерфейс — "
+            "от обычного пользователя.",
+        )
     win = MainWindow(cfg, log, collector, access)
     if collector:
         collector.start()

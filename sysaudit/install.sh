@@ -1,7 +1,4 @@
 #!/bin/sh
-# Установка SysAudit.
-#   ./install.sh            — зависимости для текущего пользователя (запуск из этой папки)
-#   sudo ./install.sh --system  — установка в /opt/sysaudit + служба systemd
 set -e
 DIR=$(cd "$(dirname "$0")" && pwd)
 

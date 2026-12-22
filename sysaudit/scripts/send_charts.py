@@ -1,34 +1,13 @@
-#!/usr/bin/env python3
-"""Отправка диаграмм SysAudit по электронной почте (отдельный скрипт).
-
-Берёт PNG из папки (созданной make_charts.py или программой) и отправляет
-письмо с указанного ящика на указанный адрес. SMTP-сервер определяется
-по домену отправителя (gmail.com, yandex.ru, mail.ru, ukr.net, outlook.com…)
-или задаётся вручную.
-
-Пароль можно передать: --password, переменной SYSAUDIT_SMTP_PASSWORD
-или ввести с клавиатуры (не отображается). Для Gmail/Яндекса/Mail.ru нужен
-«пароль приложения».
-
-Примеры:
-  python3 scripts/send_charts.py --from me@gmail.com --to boss@mail.ru
-  python3 scripts/send_charts.py --dir charts --from me@ukr.net --to a@x.com b@y.com \\
-      --password 'abcd efgh ijkl mnop' --subject "Отчёт за неделю"
-  python3 scripts/send_charts.py --make --days 1 --from me@yandex.ru --to me@yandex.ru
-  python3 scripts/send_charts.py --from me@corp.local --to a@corp.local \\
-      --smtp mail.corp.local --port 587 --security starttls
-"""
-
 import argparse
-from contextlib import ExitStack
 import getpass
 import glob
 import os
 import smtplib
 import sys
+from contextlib import ExitStack
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from sysaudit import charts_mail, mailer  # noqa: E402
+from sysaudit import charts_mail, mailer
 
 
 def main(stack):
@@ -47,7 +26,9 @@ def main(stack):
     p.add_argument("--make", action="store_true", help="сначала построить диаграммы (make_charts)")
     p.add_argument("--days", type=int, default=7, help="период для --make")
     p.add_argument("--data-dir", help="каталог данных SysAudit для --make и --logs")
-    p.add_argument("--logs", action="store_true", help="приложить до 100 последних событий всех пользователей")
+    p.add_argument(
+        "--logs", action="store_true", help="приложить до 100 последних событий всех пользователей"
+    )
     a = p.parse_args()
 
     if a.logs and a.no_attach:
@@ -58,16 +39,22 @@ def main(stack):
     if a.make or a.logs:
         from sysaudit.config import default_data_dir
         from sysaudit.storage import EventLog
+
         d = a.data_dir or default_data_dir()
         log = EventLog(os.path.join(d, "events.db"), os.path.join(d, "hmac.key"), readonly=True)
         stack.callback(log.close)
-    password = a.password or os.environ.get("SYSAUDIT_SMTP_PASSWORD") or \
-        getpass.getpass(f"Пароль для {a.sender}: ")
+    password = (
+        a.password
+        or os.environ.get("SYSAUDIT_SMTP_PASSWORD")
+        or getpass.getpass(f"Пароль для {a.sender}: ")
+    )
 
     if a.make:
         import matplotlib
+
         matplotlib.use("Agg")
         from sysaudit import reports
+
         files = reports.save_charts(reports.collect(log, a.days), a.dir, ["app_time", "user_tasks"])
     else:
         files = a.files or sorted(glob.glob(os.path.join(a.dir, "*.png")))
@@ -84,13 +71,25 @@ def main(stack):
 
     print(f"Сервер: {host}:{port} ({security}); файлов: {len(files)} → {', '.join(a.to)}")
     try:
-        refused = charts_mail.send_charts(a.sender, password, a.to, files, a.subject,
-                                          charts_mail.load_manifest(os.path.dirname(files[0])),
-                                          host, port, security, a.login, not a.no_attach,
-                                          eventlog=log if a.logs else None)
+        refused = charts_mail.send_charts(
+            a.sender,
+            password,
+            a.to,
+            files,
+            a.subject,
+            charts_mail.load_manifest(os.path.dirname(files[0])),
+            host,
+            port,
+            security,
+            a.login,
+            not a.no_attach,
+            eventlog=log if a.logs else None,
+        )
     except smtplib.SMTPAuthenticationError:
-        sys.exit("Ошибка входа: неверный логин/пароль. Для Gmail, Яндекса, Mail.ru "
-                 "создайте «пароль приложения» в настройках безопасности почты.")
+        sys.exit(
+            "Ошибка входа: неверный логин/пароль. Для Gmail, Яндекса, Mail.ru "
+            "создайте «пароль приложения» в настройках безопасности почты."
+        )
     except (OSError, smtplib.SMTPException) as e:
         sys.exit(f"Не удалось отправить: {e}")
     if refused:

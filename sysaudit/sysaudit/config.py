@@ -1,5 +1,3 @@
-"""Конфигурация программы: пути к данным и настройки по умолчанию."""
-
 import copy
 import json
 import os
@@ -33,14 +31,21 @@ EVENT_TYPES = {
 DEFAULT_CONFIG = {
     "poll_interval": 2.0,
     "process_monitor": True,
-    "proc_connector": True,          # точный учёт exec через netlink (нужен root/CAP_NET_ADMIN)
+    "proc_connector": True,
     "file_monitor": True,
     "watch_paths": ["/etc", "~"],
     "watch_depth": 2,
     "max_watches": 4096,
     "exclude_paths": ["~/.cache", "~/.local/share/sysaudit", "/var/lib/sysaudit"],
-    "sensitive_files": ["/etc/passwd", "/etc/shadow", "/etc/group", "/etc/sudoers",
-                        "/etc/ssh/sshd_config", "/etc/crontab", "/etc/hosts"],
+    "sensitive_files": [
+        "/etc/passwd",
+        "/etc/shadow",
+        "/etc/group",
+        "/etc/sudoers",
+        "/etc/ssh/sshd_config",
+        "/etc/crontab",
+        "/etc/hosts",
+    ],
     "net_monitor": True,
     "net_ignore_loopback": True,
     "journal_monitor": True,
@@ -57,7 +62,7 @@ DEFAULT_CONFIG = {
     "smtp": {
         "host": "",
         "port": 465,
-        "security": "ssl",          # ssl | starttls | none
+        "security": "ssl",
         "user": "",
         "sender": "",
         "recipients": [],
@@ -65,14 +70,42 @@ DEFAULT_CONFIG = {
     },
     "alert_cooldown": 60,
     "alert_rules": [
-        {"name": "Изменение критичных файлов", "event_type": "file_*", "contains": "",
-         "user": "", "min_severity": "warning", "actions": ["internal"], "enabled": True},
-        {"name": "Неудачный вход", "event_type": "auth_fail", "contains": "",
-         "user": "", "min_severity": "info", "actions": ["internal"], "enabled": True},
-        {"name": "Использование sudo", "event_type": "auth", "contains": "sudo",
-         "user": "", "min_severity": "info", "actions": ["internal"], "enabled": True},
-        {"name": "Высокая нагрузка", "event_type": "resource", "contains": "",
-         "user": "", "min_severity": "warning", "actions": ["internal"], "enabled": True},
+        {
+            "name": "Изменение критичных файлов",
+            "event_type": "file_*",
+            "contains": "",
+            "user": "",
+            "min_severity": "warning",
+            "actions": ["internal"],
+            "enabled": True,
+        },
+        {
+            "name": "Неудачный вход",
+            "event_type": "auth_fail",
+            "contains": "",
+            "user": "",
+            "min_severity": "info",
+            "actions": ["internal"],
+            "enabled": True,
+        },
+        {
+            "name": "Использование sudo",
+            "event_type": "auth",
+            "contains": "sudo",
+            "user": "",
+            "min_severity": "info",
+            "actions": ["internal"],
+            "enabled": True,
+        },
+        {
+            "name": "Высокая нагрузка",
+            "event_type": "resource",
+            "contains": "",
+            "user": "",
+            "min_severity": "warning",
+            "actions": ["internal"],
+            "enabled": True,
+        },
     ],
 }
 
@@ -96,8 +129,6 @@ def _merge(dst, src):
 
 
 class Config:
-    """Настройки хранятся в <data_dir>/config.json с правами 0600."""
-
     def __init__(self, data_dir=None):
         self.data_dir = os.path.abspath(data_dir or default_data_dir())
         secure_makedirs(self.data_dir)
@@ -114,7 +145,6 @@ class Config:
         else:
             self.save()
 
-    # пути
     @property
     def db_path(self):
         return os.path.join(self.data_dir, "events.db")

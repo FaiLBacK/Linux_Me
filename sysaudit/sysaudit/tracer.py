@@ -1,13 +1,8 @@
-"""Трассировка системных вызовов через ptrace(2) (ctypes, без strace).
-
-Режимы: запуск команды под трассировкой и подключение к работающему PID.
-Отслеживаются потомки (fork/vfork/clone) и exec. Поддерживаются x86_64 и aarch64.
-Все вызовы ptrace выполняются из одного потока — трассирующим считается
-поток, который выполнил PTRACE_ATTACH."""
-
 import collections
+import contextlib
 import ctypes
 import ctypes.util
+import errno
 import os
 import platform
 import signal
@@ -31,13 +26,15 @@ WALL = 0x40000000
 ARCH = platform.machine()
 if ARCH == "x86_64":
     from .syscalls_x86_64 import SYSCALLS
+
     NREGS = 27
-    # индексы в user_regs_struct
-    R_NR, R_RET, R_ARGS = 15, 10, (14, 13, 12, 7, 9, 8)   # orig_rax, rax, rdi rsi rdx r10 r8 r9
+
+    R_NR, R_RET, R_ARGS = 15, 10, (14, 13, 12, 7, 9, 8)
 elif ARCH == "aarch64":
     SYSCALLS = {}
     try:
         import re
+
         with open("/usr/include/asm-generic/unistd.h") as f:
             for m in re.finditer(r"#define __NR(?:3264)?_(\w+)\s+(\d+)", f.read()):
                 SYSCALLS[int(m.group(2))] = m.group(1)
@@ -48,22 +45,79 @@ elif ARCH == "aarch64":
 else:
     SYSCALLS, NREGS, R_NR, R_RET, R_ARGS = {}, 0, 0, 0, ()
 
-# какие аргументы — строки-пути (номер аргумента)
-PATH_ARGS = {"open": 0, "openat": 1, "openat2": 1, "creat": 0, "execve": 0, "execveat": 1,
-             "stat": 0, "lstat": 0, "newfstatat": 1, "statx": 1, "access": 0, "faccessat": 1,
-             "faccessat2": 1, "unlink": 0, "unlinkat": 1, "mkdir": 0, "mkdirat": 1, "rmdir": 0,
-             "rename": 0, "renameat": 1, "renameat2": 1, "chdir": 0, "chmod": 0, "fchmodat": 1,
-             "chown": 0, "fchownat": 1, "readlink": 0, "readlinkat": 1, "truncate": 0,
-             "symlink": 1, "link": 0, "mount": 1, "umount2": 0}
-# вызовы, которые стоит записать в общий журнал как отдельные события
-SENSITIVE = {"execve", "execveat", "unlink", "unlinkat", "rename", "renameat", "renameat2",
-             "chmod", "fchmodat", "chown", "fchownat", "setuid", "setgid", "setresuid",
-             "setresgid", "ptrace", "mount", "umount2", "kill", "tgkill", "connect", "bind",
-             "init_module", "finit_module", "delete_module", "reboot"}
+
+PATH_ARGS = {
+    "open": 0,
+    "openat": 1,
+    "openat2": 1,
+    "creat": 0,
+    "execve": 0,
+    "execveat": 1,
+    "stat": 0,
+    "lstat": 0,
+    "newfstatat": 1,
+    "statx": 1,
+    "access": 0,
+    "faccessat": 1,
+    "faccessat2": 1,
+    "unlink": 0,
+    "unlinkat": 1,
+    "mkdir": 0,
+    "mkdirat": 1,
+    "rmdir": 0,
+    "rename": 0,
+    "renameat": 1,
+    "renameat2": 1,
+    "chdir": 0,
+    "chmod": 0,
+    "fchmodat": 1,
+    "chown": 0,
+    "fchownat": 1,
+    "readlink": 0,
+    "readlinkat": 1,
+    "truncate": 0,
+    "symlink": 1,
+    "link": 0,
+    "mount": 1,
+    "umount2": 0,
+}
+
+SENSITIVE = {
+    "execve",
+    "execveat",
+    "unlink",
+    "unlinkat",
+    "rename",
+    "renameat",
+    "renameat2",
+    "chmod",
+    "fchmodat",
+    "chown",
+    "fchownat",
+    "setuid",
+    "setgid",
+    "setresuid",
+    "setresgid",
+    "ptrace",
+    "mount",
+    "umount2",
+    "kill",
+    "tgkill",
+    "connect",
+    "bind",
+    "init_module",
+    "finit_module",
+    "delete_module",
+    "reboot",
+}
 
 
 class _IoVec(ctypes.Structure):
     _fields_ = [("base", ctypes.c_void_p), ("len", ctypes.c_size_t)]
+
+
+class AttachDenied(PermissionError):
+    pass
 
 
 def _ptrace(req, pid, addr=0, data=0):
@@ -72,7 +126,8 @@ def _ptrace(req, pid, addr=0, data=0):
     if res == -1:
         err = ctypes.get_errno()
         if err:
-            raise OSError(err, f"ptrace({req}, {pid}): {os.strerror(err)}")
+            error = AttachDenied if req == PTRACE_ATTACH and err == errno.EPERM else OSError
+            raise error(err, f"ptrace({req}, {pid}): {os.strerror(err)}")
     return res
 
 
@@ -92,11 +147,9 @@ def _signed(v):
 
 
 class SyscallTracer(threading.Thread):
-    """on_record(dict) вызывается для каждого завершённого системного вызова
-    (из потока трассировки), on_finish(summary) — по окончании."""
-
-    def __init__(self, command=None, pid=None, on_record=None, on_finish=None,
-                 emit=None, decode_paths=True):
+    def __init__(
+        self, command=None, pid=None, on_record=None, on_finish=None, emit=None, decode_paths=True
+    ):
         super().__init__(daemon=True, name="ptrace")
         if not NREGS:
             raise RuntimeError(f"Архитектура {ARCH} не поддерживается")
@@ -107,8 +160,8 @@ class SyscallTracer(threading.Thread):
         self.errors = collections.Counter()
         self.total = 0
         self.tids = set()
-        self.in_call = {}           # tid -> (nr, args) на входе в вызов
-        self.fresh = set()          # только что подключённые, ждём их SIGSTOP
+        self.in_call = {}
+        self.fresh = set()
         self._stop_evt = threading.Event()
         self.error = None
         self.started = time.time()
@@ -117,7 +170,6 @@ class SyscallTracer(threading.Thread):
     def stop(self):
         self._stop_evt.set()
 
-    # ------------------------------------------------------------ регистры/память
     def _regs(self, tid):
         buf = (ctypes.c_uint64 * NREGS)()
         iov = _IoVec(ctypes.cast(buf, ctypes.c_void_p), ctypes.sizeof(buf))
@@ -144,10 +196,8 @@ class SyscallTracer(threading.Thread):
         except (OSError, ValueError, OverflowError):
             return None
 
-    # ------------------------------------------------------------ запуск/подключение
     def _launch(self):
-        # Обёртка останавливает сама себя (SIGSTOP), мы подключаемся и только
-        # потом она делает exec — так трассировка начинается с первого вызова.
+
         argv = ["/bin/sh", "-c", 'kill -STOP $$; exec "$@"', "sysaudit-trace"] + list(self.command)
         pid = os.posix_spawnp("/bin/sh", argv, dict(os.environ))
         for _ in range(500):
@@ -173,6 +223,7 @@ class SyscallTracer(threading.Thread):
 
     def run(self):
         launched = self.command is not None
+        attach_denied = False
         try:
             if launched:
                 self.root_pid = self._launch()
@@ -185,29 +236,42 @@ class SyscallTracer(threading.Thread):
                     except OSError:
                         if t == self.root_pid:
                             raise
-            self._log_event("trace", "notice",
-                            f"Начата трассировка PID {self.root_pid}" +
-                            (f": {' '.join(self.command)}" if launched else ""))
+            self._log_event(
+                "trace",
+                "notice",
+                f"Начата трассировка PID {self.root_pid}"
+                + (f": {' '.join(self.command)}" if launched else ""),
+            )
             self._loop(launched)
         except Exception as e:
             self.error = str(e)
+            attach_denied = isinstance(e, AttachDenied)
             if self.emit:
                 self._log_event("trace", "warning", f"Трассировка не удалась: {e}")
-            if launched and self.root_pid:          # не оставлять остановленную обёртку
+            if launched and self.root_pid:
                 try:
                     os.kill(self.root_pid, signal.SIGKILL)
                     os.waitpid(self.root_pid, 0)
                 except OSError:
                     pass
         finally:
-            summary = {"pid": self.root_pid, "total": self.total, "error": self.error,
-                       "duration": round(time.time() - self.started, 2),
-                       "top": self.counts.most_common(20), "errors": self.errors.most_common(10)}
+            summary = {
+                "pid": self.root_pid,
+                "total": self.total,
+                "error": self.error,
+                "attach_denied": attach_denied,
+                "duration": round(time.time() - self.started, 2),
+                "top": self.counts.most_common(20),
+                "errors": self.errors.most_common(10),
+            }
             if self.total:
                 top = ", ".join(f"{n}×{c}" for n, c in self.counts.most_common(8))
-                self._log_event("trace", "notice",
-                                f"Трассировка PID {self.root_pid} завершена: {self.total} вызовов"
-                                f" ({top})", summary)
+                self._log_event(
+                    "trace",
+                    "notice",
+                    f"Трассировка PID {self.root_pid} завершена: {self.total} вызовов ({top})",
+                    summary,
+                )
             if self.on_finish:
                 self.on_finish(summary)
 
@@ -219,11 +283,14 @@ class SyscallTracer(threading.Thread):
                 if launched:
                     os.kill(self.root_pid, signal.SIGKILL)
                 else:
-                    # остановить каждый поток, чтобы его можно было отсоединить
                     sys_tgkill = 234 if ARCH == "x86_64" else 131
                     for t in list(self.tids):
-                        _libc.syscall(ctypes.c_long(sys_tgkill), ctypes.c_long(_tgid(t)),
-                                      ctypes.c_long(t), ctypes.c_long(signal.SIGSTOP))
+                        _libc.syscall(
+                            ctypes.c_long(sys_tgkill),
+                            ctypes.c_long(_tgid(t)),
+                            ctypes.c_long(t),
+                            ctypes.c_long(signal.SIGSTOP),
+                        )
             got = False
             for tid in list(self.tids):
                 try:
@@ -238,10 +305,8 @@ class SyscallTracer(threading.Thread):
             if not got:
                 time.sleep(0.002)
         if stopping and not launched:
-            try:
+            with contextlib.suppress(OSError):
                 os.kill(self.root_pid, signal.SIGCONT)
-            except OSError:
-                pass
 
     def _on_wait(self, tid, status, stopping, launched):
         if os.WIFEXITED(status) or os.WIFSIGNALED(status):
@@ -257,24 +322,22 @@ class SyscallTracer(threading.Thread):
             self.fresh.discard(tid)
             self._setopts(tid, launched)
             if tid == self.root_pid and launched:
-                os.kill(tid, signal.SIGCONT)       # обёртка продолжает и делает exec
+                os.kill(tid, signal.SIGCONT)
         elif sig == (signal.SIGTRAP | 0x80):
             self._syscall_stop(tid)
         elif sig == signal.SIGTRAP and event:
             if event in (EV_FORK, EV_VFORK, EV_CLONE):
                 msg = ctypes.c_ulong()
                 _ptrace(PTRACE_GETEVENTMSG, tid, 0, ctypes.addressof(msg))
-                self.tids.add(msg.value)          # потомок подключён автоматически
+                self.tids.add(msg.value)
                 self.fresh.add(msg.value)
         elif stopping and sig == signal.SIGSTOP:
             inject = 0
         else:
-            inject = sig                           # обычный сигнал — доставить процессу
+            inject = sig
         if stopping and not launched:
-            try:
+            with contextlib.suppress(OSError):
                 _ptrace(PTRACE_DETACH, tid, 0, 0 if sig == signal.SIGSTOP else inject)
-            except OSError:
-                pass
             self.tids.discard(tid)
             return
         try:
@@ -284,16 +347,16 @@ class SyscallTracer(threading.Thread):
 
     def _syscall_stop(self, tid):
         regs = self._regs(tid)
-        if tid not in self.in_call:                      # вход в вызов
+        if tid not in self.in_call:
             nr = regs[R_NR]
             args = [regs[i] for i in R_ARGS]
             path = None
             name = SYSCALLS.get(nr)
-            if self.decode_paths and name in PATH_ARGS:  # строку читаем до вызова
+            if self.decode_paths and name in PATH_ARGS:
                 path = self._read_str(tid, args[PATH_ARGS[name]])
             self.in_call[tid] = (nr, args, path)
             return
-        nr, args, path = self.in_call.pop(tid)           # выход из вызова
+        nr, args, path = self.in_call.pop(tid)
         ret = _signed(regs[R_RET])
         name = SYSCALLS.get(nr, f"sys_{nr}")
         self.total += 1
@@ -303,23 +366,45 @@ class SyscallTracer(threading.Thread):
         shown = [hex(a) for a in args[:4]]
         if path is not None and name in PATH_ARGS:
             shown[PATH_ARGS[name]] = f'"{mask_secrets(path)}"'
-        argstr = ", ".join(shown[:max(3, PATH_ARGS.get(name, 0) + 1)])
-        rec = {"ts": time.time(), "tid": tid, "nr": nr, "name": name, "args": argstr,
-               "ret": ret, "path": path}
+        argstr = ", ".join(shown[: max(3, PATH_ARGS.get(name, 0) + 1)])
+        rec = {
+            "ts": time.time(),
+            "tid": tid,
+            "nr": nr,
+            "name": name,
+            "args": argstr,
+            "ret": ret,
+            "path": path,
+        }
         if self.on_record:
             self.on_record(rec)
         if name in SENSITIVE and self.emit:
-            self._log_event("syscall", "notice", f"[{tid}] {name}({argstr}) = {ret}",
-                            {"tid": tid, "syscall": name, "ret": ret, "path": path}, pid=tid)
+            self._log_event(
+                "syscall",
+                "notice",
+                f"[{tid}] {name}({argstr}) = {ret}",
+                {"tid": tid, "syscall": name, "ret": ret, "path": path},
+                pid=tid,
+            )
 
     def _log_event(self, etype, sev, summary, details=None, pid=None):
         if not self.emit:
             return
         try:
             import psutil
+
             p = psutil.Process(pid or self.root_pid)
             proc, user = p.name(), p.username()
         except Exception:
             proc = user = None
-        self.emit({"type": etype, "severity": sev, "pid": pid or self.root_pid,
-                   "process": proc, "user": user, "summary": summary, "details": details or {}})
+        self.emit(
+            {
+                "type": etype,
+                "severity": sev,
+                "pid": pid or self.root_pid,
+                "process": proc,
+                "user": user,
+                "summary": summary,
+                "details": details or {},
+            }
+        )

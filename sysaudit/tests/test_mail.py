@@ -18,10 +18,15 @@ class MailTest(unittest.TestCase):
                 log.add_events([{"type": str(i)} for i in range(101)])
                 data = reports.collect(log)
                 self.assertEqual(data["total"], 101)
-                log.add_events([{"type": kind, "pid": 42, "user": "alice"}
-                                for kind in ("process_start", "process_exec")])
-                log.add_usage({("2026-01-01", "A", "alice"): (3, 5, 1),
-                               ("2026-01-01", "B", "alice"): (1, 5, 1)})
+                log.add_events(
+                    [
+                        {"type": kind, "pid": 42, "user": "alice"}
+                        for kind in ("process_start", "process_exec")
+                    ]
+                )
+                log.add_usage(
+                    {("2026-01-01", "A", "alice"): (3, 5, 1), ("2026-01-01", "B", "alice"): (1, 5, 1)}
+                )
                 data = reports.collect(log, days=0, top=1)
                 self.assertEqual(data["user_tasks"], [("alice", 1)])
                 self.assertEqual(reports.cpu_shares(data), [("A", 75.0)])
@@ -41,8 +46,35 @@ class MailTest(unittest.TestCase):
                 inline = [p for p in msg.walk() if p.get_content_disposition() == "inline"]
                 self.assertEqual(len(inline), 2)
                 for part in inline:
-                    self.assertIn("cid:" + part["Content-ID"][1:-1], msg.get_body(("html",)).get_content())
+                    self.assertIn(
+                        "cid:" + part["Content-ID"][1:-1], msg.get_body(("html",)).get_content()
+                    )
                 charts_mail.send_charts(*args, attach=False)
                 self.assertFalse(list(smtp.call_args.args[5].iter_attachments()))
+            finally:
+                log.close()
+
+    def test_summary(self):
+        text, body = charts_mail.compose([], {"total_events": 3}, host="a&b")
+        self.assertRegex(text.splitlines()[2], r"Сформирован: \d{2}\.\d{2}\.\d{4} \d{2}:\d{2}")
+        self.assertIn("событий: 3", body)
+        self.assertIn("a&amp;b", body)
+
+    @patch("sysaudit.reports._is_human", side_effect=lambda user: user != "root")
+    def test_user_totals(self, is_human):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            log = EventLog(str(root / "events.db"), str(root / "hmac.key"))
+            try:
+                log.add_usage(
+                    {
+                        ("2026-01-01", "app", "alice"): (3, 5, 2),
+                        ("2026-01-01", "app", "bob"): (2, 4, 1),
+                        ("2026-01-01", "app", "root"): (7, 9, 3),
+                    }
+                )
+                data = reports.collect(log, days=0, human_only=True)
+                self.assertEqual(data["user_tasks"], [("alice", 2), ("bob", 1)])
+                self.assertEqual(data["apps_wall"], [{"app": "app", "cpu": 5, "wall": 9, "launches": 3}])
             finally:
                 log.close()

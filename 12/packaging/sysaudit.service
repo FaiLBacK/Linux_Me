@@ -1,0 +1,36 @@
+[Unit]
+Description=SysAudit — сбор событий аудита системы
+After=network.target systemd-journald.service
+
+[Service]
+Type=simple
+# Служба стартует от root только чтобы открыть ресурсы, затем сама переходит
+# на пользователя sysaudit, оставляя три capability (см. security.drop_privileges).
+ExecStart=/usr/bin/python3 -m sysaudit --data-dir /var/lib/sysaudit daemon --drop-to sysaudit
+WorkingDirectory=/opt/sysaudit
+Environment=PYTHONPATH=/opt/sysaudit
+Restart=on-failure
+RestartSec=5
+
+# --- ограничение привилегий и песочница systemd ---
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_NET_ADMIN CAP_CHOWN
+NoNewPrivileges=no
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sysaudit
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

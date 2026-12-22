@@ -1,6 +1,3 @@
-"""Отправка писем по SMTP (SSL, STARTTLS или без шифрования) с вложениями
-и встроенными изображениями. Используется оповещениями и скриптом send_charts.py."""
-
 import mimetypes
 import os
 import smtplib
@@ -8,7 +5,6 @@ import ssl
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 
-# Известные почтовые сервисы: домен -> (сервер, порт, шифрование)
 PROVIDERS = {
     "gmail.com": ("smtp.gmail.com", 465, "ssl"),
     "googlemail.com": ("smtp.gmail.com", 465, "ssl"),
@@ -31,12 +27,9 @@ PROVIDERS = {
 }
 
 
-def guess_server(address):
-    """Подбирает SMTP-сервер по домену адреса отправителя."""
+def guess_server(address: str):
     domain = address.rsplit("@", 1)[-1].lower()
-    if domain in PROVIDERS:
-        return PROVIDERS[domain]
-    return (f"smtp.{domain}", 465, "ssl")
+    return PROVIDERS.get(domain, (f"smtp.{domain}", 465, "ssl"))
 
 
 def build_message(sender, recipients, subject, text, html=None, attachments=(), inline=()):
@@ -59,20 +52,25 @@ def build_message(sender, recipients, subject, text, html=None, attachments=(), 
             ctype = mimetypes.guess_type(path)[0] or "image/png"
             maintype, subtype = ctype.split("/", 1)
             with open(path, "rb") as f:
-                html_part.add_related(f.read(), maintype=maintype, subtype=subtype,
-                                      disposition="inline", cid=f"<{cids[os.path.basename(path)]}>",
-                                      filename=os.path.basename(path))
+                html_part.add_related(
+                    f.read(),
+                    maintype=maintype,
+                    subtype=subtype,
+                    disposition="inline",
+                    cid=f"<{cids[os.path.basename(path)]}>",
+                    filename=os.path.basename(path),
+                )
     for path in attachments:
         ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
         maintype, subtype = ctype.split("/", 1)
         with open(path, "rb") as f:
-            msg.add_attachment(f.read(), maintype=maintype, subtype=subtype,
-                               filename=os.path.basename(path))
+            msg.add_attachment(
+                f.read(), maintype=maintype, subtype=subtype, filename=os.path.basename(path)
+            )
     return msg
 
 
 def send(host, port, security, user, password, msg, timeout=30):
-    """Отправляет EmailMessage. security: ssl | starttls | none."""
     if security not in ("ssl", "starttls", "none"):
         raise ValueError("Неизвестный режим SMTP")
     ctx = ssl.create_default_context()
@@ -87,18 +85,17 @@ def send(host, port, security, user, password, msg, timeout=30):
             server.ehlo()
         if user and password:
             server.login(user, password)
-        refused = server.send_message(msg)
+        return server.send_message(msg)
     finally:
         try:
             server.quit()
         except smtplib.SMTPException:
             server.close()
-    return refused
 
 
-def send_simple(smtp_cfg, password, subject, text, recipients=None, html=None,
-                attachments=(), inline=()):
-    """Отправка по настройкам из config['smtp']."""
+def send_simple(
+    smtp_cfg, password, subject, text, recipients=None, html=None, attachments=(), inline=()
+):
     sender = smtp_cfg.get("sender") or smtp_cfg.get("user")
     to = recipients or smtp_cfg.get("recipients") or []
     if not sender or not to:

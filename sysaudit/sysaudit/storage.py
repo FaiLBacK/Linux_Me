@@ -1,6 +1,4 @@
-"""Журнал событий: SQLite (WAL), цепочка HMAC для контроля целостности,
-поиск с фильтрами, статистика, ротация и архивирование в .jsonl.gz."""
-
+import contextlib
 import datetime as dt
 import gzip
 import json
@@ -58,10 +56,20 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 
 
 def _payload(ev):
-    """Каноническое представление события для HMAC."""
-    return json.dumps([round(ev["ts"], 6), ev["type"], ev["severity"], ev.get("user"),
-                       ev.get("pid"), ev.get("process"), ev.get("summary"), ev.get("details")],
-                      ensure_ascii=False, sort_keys=True)
+    return json.dumps(
+        [
+            round(ev["ts"], 6),
+            ev["type"],
+            ev["severity"],
+            ev.get("user"),
+            ev.get("pid"),
+            ev.get("process"),
+            ev.get("summary"),
+            ev.get("details"),
+        ],
+        ensure_ascii=False,
+        sort_keys=True,
+    )
 
 
 class EventLog:
@@ -74,8 +82,9 @@ class EventLog:
         self.key = load_hmac_key(key_path) if not readonly or os.path.exists(key_path) else None
         self._lock = threading.RLock()
         uri = f"file:{db_path}?mode=ro" if readonly else f"file:{db_path}"
-        self.conn = sqlite3.connect(uri, uri=True, check_same_thread=False, timeout=10,
-                                    isolation_level=None)
+        self.conn = sqlite3.connect(
+            uri, uri=True, check_same_thread=False, timeout=10, isolation_level=None
+        )
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA busy_timeout=10000")
         if not readonly:
@@ -90,9 +99,7 @@ class EventLog:
         with self._lock:
             self.conn.close()
 
-    # ------------------------------------------------------------ запись
     def add_events(self, events):
-        """Пакетная запись событий. Возвращает список присвоенных id."""
         if not events:
             return []
         ids = []
@@ -114,8 +121,18 @@ class EventLog:
                     cur.execute(
                         "INSERT INTO events(ts,type,severity,user,pid,process,summary,details,chain)"
                         " VALUES (?,?,?,?,?,?,?,?,?)",
-                        (ev["ts"], ev["type"], ev["severity"], ev.get("user"), ev.get("pid"),
-                         ev.get("process"), ev.get("summary"), ev.get("details"), prev))
+                        (
+                            ev["ts"],
+                            ev["type"],
+                            ev["severity"],
+                            ev.get("user"),
+                            ev.get("pid"),
+                            ev.get("process"),
+                            ev.get("summary"),
+                            ev.get("details"),
+                            prev,
+                        ),
+                    )
                     ev["id"] = cur.lastrowid
                     ids.append(cur.lastrowid)
                 cur.execute("COMMIT")
@@ -125,7 +142,6 @@ class EventLog:
         return ids
 
     def add_usage(self, usage):
-        """usage: {(day, app, user): [cpu_seconds, wall_seconds, launches]}"""
         if not usage:
             return
         with self._lock:
@@ -138,7 +154,8 @@ class EventLog:
                     " cpu_seconds=cpu_seconds+excluded.cpu_seconds,"
                     " wall_seconds=wall_seconds+excluded.wall_seconds,"
                     " launches=launches+excluded.launches",
-                    (day, app, user, cpu, wall, launches))
+                    (day, app, user, cpu, wall, launches),
+                )
             cur.execute("COMMIT")
 
     def add_alert(self, rule, severity, message, event_id, channels, status):
@@ -146,17 +163,16 @@ class EventLog:
             cur = self.conn.execute(
                 "INSERT INTO alerts(ts,rule,severity,message,event_id,channels,status)"
                 " VALUES (?,?,?,?,?,?,?)",
-                (time.time(), rule, severity, message, event_id, ",".join(channels), status))
+                (time.time(), rule, severity, message, event_id, ",".join(channels), status),
+            )
             return cur.lastrowid
 
     def update_alert_status(self, alert_id, status):
         with self._lock:
             self.conn.execute("UPDATE alerts SET status=? WHERE id=?", (status, alert_id))
 
-    # ------------------------------------------------------------ поиск
     @staticmethod
     def _where(f):
-        """Строит условие WHERE по словарю фильтров."""
         conds, args = [], []
         f = f or {}
         if f.get("types"):
@@ -164,7 +180,8 @@ class EventLog:
             plain = [t for t in types if not t.endswith("*")]
             parts = []
             if plain:
-                parts.append("type IN (%s)" % ",".join("?" * len(plain)))
+                placeholders = ",".join("?" * len(plain))
+                parts.append(f"type IN ({placeholders})")
                 args += plain
             for t in types:
                 if t.endswith("*"):
@@ -210,37 +227,46 @@ class EventLog:
     def distinct(self, column):
         assert column in ("user", "type", "process")
         with self._lock:
-            return [r[0] for r in self.conn.execute(
-                f"SELECT DISTINCT {column} FROM events WHERE {column} IS NOT NULL ORDER BY 1")]
+            return [
+                r[0]
+                for r in self.conn.execute(
+                    f"SELECT DISTINCT {column} FROM events WHERE {column} IS NOT NULL ORDER BY 1"
+                )
+            ]
 
     def recent_alerts(self, limit=200):
         with self._lock:
-            return [dict(r) for r in self.conn.execute(
-                "SELECT * FROM alerts ORDER BY id DESC LIMIT ?", (limit,))]
+            return [
+                dict(r)
+                for r in self.conn.execute("SELECT * FROM alerts ORDER BY id DESC LIMIT ?", (limit,))
+            ]
 
-    # ------------------------------------------------------------ статистика
     def stats_by(self, column, filters=None, limit=50):
         assert column in ("type", "user", "process", "severity")
         where, args = self._where(filters)
-        sql = (f"SELECT COALESCE({column}, '?') AS k, COUNT(*) AS n FROM events{where}"
-               f" GROUP BY k ORDER BY n DESC LIMIT ?")
+        sql = (
+            f"SELECT COALESCE({column}, '?') AS k, COUNT(*) AS n FROM events{where}"
+            f" GROUP BY k ORDER BY n DESC LIMIT ?"
+        )
         with self._lock:
             return [(r["k"], r["n"]) for r in self.conn.execute(sql, args + [limit])]
 
     def tasks_by_user(self, filters=None):
-        """Различные PID пользователя в пределах выбранного периода."""
         where, args = self._where(dict(filters or {}, types=["process_start", "process_exec"]))
-        sql = ("SELECT COALESCE(user, '?') AS u, COUNT(DISTINCT pid) AS n "
-               f"FROM events{where} GROUP BY u HAVING n > 0 ORDER BY n DESC, u")
+        sql = (
+            "SELECT COALESCE(user, '?') AS u, COUNT(DISTINCT pid) AS n "
+            f"FROM events{where} GROUP BY u HAVING n > 0 ORDER BY n DESC, u"
+        )
         with self._lock:
             return [(r["u"], r["n"]) for r in self.conn.execute(sql, args)]
 
     def stats_by_hour(self, filters=None):
-        """Количество событий по часам и категориям (process/file/net/auth/...)."""
         where, args = self._where(filters)
-        sql = ("SELECT CAST(ts/3600 AS INTEGER)*3600 AS h,"
-               " substr(type, 1, instr(type || '_', '_')-1) AS cat, COUNT(*) AS n"
-               f" FROM events{where} GROUP BY h, cat ORDER BY h")
+        sql = (
+            "SELECT CAST(ts/3600 AS INTEGER)*3600 AS h,"
+            " substr(type, 1, instr(type || '_', '_')-1) AS cat, COUNT(*) AS n"
+            f" FROM events{where} GROUP BY h, cat ORDER BY h"
+        )
         with self._lock:
             return [(r["h"], r["cat"], r["n"]) for r in self.conn.execute(sql, args)]
 
@@ -257,9 +283,11 @@ class EventLog:
             args.append(user)
         where = (" WHERE " + " AND ".join(conds)) if conds else ""
         col = "wall" if order == "wall" else "cpu"
-        sql = ("SELECT app, SUM(cpu_seconds) AS cpu, SUM(wall_seconds) AS wall,"
-               f" SUM(launches) AS launches FROM app_usage{where} GROUP BY app"
-               f" ORDER BY {col} DESC LIMIT ?")
+        sql = (
+            "SELECT app, SUM(cpu_seconds) AS cpu, SUM(wall_seconds) AS wall,"
+            f" SUM(launches) AS launches FROM app_usage{where} GROUP BY app"
+            f" ORDER BY {col} DESC LIMIT ?"
+        )
         with self._lock:
             return [dict(r) for r in self.conn.execute(sql, args + [limit])]
 
@@ -272,28 +300,25 @@ class EventLog:
             conds.append("day <= ?")
             args.append(day_to)
         where = (" WHERE " + " AND ".join(conds)) if conds else ""
-        sql = ("SELECT user, SUM(cpu_seconds) AS cpu, SUM(wall_seconds) AS wall,"
-               f" SUM(launches) AS launches FROM app_usage{where} GROUP BY user ORDER BY launches DESC")
+        sql = (
+            "SELECT user, SUM(cpu_seconds) AS cpu, SUM(wall_seconds) AS wall,"
+            f" SUM(launches) AS launches FROM app_usage{where} GROUP BY user ORDER BY launches DESC"
+        )
         with self._lock:
             return [dict(r) for r in self.conn.execute(sql, args)]
 
     def db_size(self):
         total = 0
         for suffix in ("", "-wal", "-shm"):
-            try:
+            with contextlib.suppress(OSError):
                 total += os.path.getsize(self.db_path + suffix)
-            except OSError:
-                pass
         return total
 
-    # ------------------------------------------------------------ целостность
     def verify_integrity(self, progress=None):
-        """Проверяет цепочку HMAC. Возвращает (ok, проверено, id_первой_ошибки)."""
         if self.key is None:
             return False, 0, None
         with self._lock:
             prev = self._meta_get(self.conn, "chain_anchor", "")
-            first = True
             checked = 0
             for r in self.conn.execute("SELECT * FROM events ORDER BY id"):
                 ev = dict(r)
@@ -301,11 +326,9 @@ class EventLog:
                 if expected != ev["chain"]:
                     return False, checked, ev["id"]
                 prev = ev["chain"]
-                first = False
                 checked += 1
                 if progress and checked % 5000 == 0:
                     progress(checked)
-            del first
         return True, checked, None
 
     @staticmethod
@@ -313,15 +336,7 @@ class EventLog:
         row = cur.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
         return row[0] if row else default
 
-    # ------------------------------------------------------------ ротация
-    def rotate(self, max_events=200000, max_db_mb=100, retention_days=30, max_archives=20,
-               force=False):
-        """Переносит старые события в архив (gzip JSON Lines) и удаляет их из БД.
-
-        Условия: события старше retention_days; превышение max_events или
-        max_db_mb (тогда архивируется самая старая треть). force=True —
-        архивировать всё, кроме последних 1000 событий.
-        Возвращает (путь_к_архиву | None, число_событий)."""
+    def rotate(self, max_events=200000, max_db_mb=100, retention_days=30, max_archives=20, force=False):
         with self._lock:
             total = self.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
             if total == 0:
@@ -329,8 +344,9 @@ class EventLog:
             min_id, max_id = self.conn.execute("SELECT MIN(id), MAX(id) FROM events").fetchone()
             cutoff_id = 0
             if retention_days:
-                row = self.conn.execute("SELECT MAX(id) FROM events WHERE ts < ?",
-                                        (time.time() - retention_days * 86400,)).fetchone()
+                row = self.conn.execute(
+                    "SELECT MAX(id) FROM events WHERE ts < ?", (time.time() - retention_days * 86400,)
+                ).fetchone()
                 cutoff_id = row[0] or 0
             if max_events and total > max_events:
                 cutoff_id = max(cutoff_id, max_id - int(max_events * 0.7))
@@ -348,20 +364,24 @@ class EventLog:
             n = 0
             last_chain = None
             with os.fdopen(fd, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb") as gz:
-                for r in self.conn.execute("SELECT * FROM events WHERE id <= ? ORDER BY id",
-                                           (cutoff_id,)):
+                for r in self.conn.execute(
+                    "SELECT * FROM events WHERE id <= ? ORDER BY id", (cutoff_id,)
+                ):
                     gz.write((json.dumps(dict(r), ensure_ascii=False) + "\n").encode("utf-8"))
                     last_chain = r["chain"]
                     n += 1
             cur = self.conn.cursor()
             cur.execute("BEGIN IMMEDIATE")
             cur.execute("DELETE FROM events WHERE id <= ?", (cutoff_id,))
-            # якорь цепочки: следующая запись в БД продолжает цепочку из архива
+
             cur.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('chain_anchor', ?)", (last_chain,))
-            cur.execute("DELETE FROM alerts WHERE ts < ?",
-                        (time.time() - max(retention_days or 30, 1) * 86400,))
-            cur.execute("DELETE FROM app_usage WHERE day < ?",
-                        ((dt.date.today() - dt.timedelta(days=365)).isoformat(),))
+            cur.execute(
+                "DELETE FROM alerts WHERE ts < ?", (time.time() - max(retention_days or 30, 1) * 86400,)
+            )
+            cur.execute(
+                "DELETE FROM app_usage WHERE day < ?",
+                ((dt.date.today() - dt.timedelta(days=365)).isoformat(),),
+            )
             cur.execute("COMMIT")
             self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             self.conn.execute("VACUUM")
@@ -371,10 +391,8 @@ class EventLog:
     def _prune_archives(self, max_archives):
         files = sorted(f for f in os.listdir(self.archive_dir) if f.startswith("events-"))
         for f in files[:-max_archives] if max_archives else []:
-            try:
+            with contextlib.suppress(OSError):
                 os.remove(os.path.join(self.archive_dir, f))
-            except OSError:
-                pass
 
     def list_archives(self):
         if not os.path.isdir(self.archive_dir):
@@ -387,7 +405,6 @@ class EventLog:
 
     @staticmethod
     def read_archive(path, filters=None, limit=5000):
-        """Поиск по архиву без распаковки на диск."""
         f = filters or {}
         text = (f.get("text") or "").lower()
         out = []

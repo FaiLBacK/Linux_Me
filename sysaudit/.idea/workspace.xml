@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ChangeListManager">
+    <list default="true" id="088d5f93-3c17-4d45-8294-18212bdd588c" name="Changes" comment="">
+      <change beforePath="$PROJECT_DIR$/../README.md" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/../backupctl.py" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/../backupd.conf" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/../backupd.py" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/../backupd.service" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/../install.sh" beforeDir="false" />
+      <change beforePath="$PROJECT_DIR$/README.md" beforeDir="false" afterPath="$PROJECT_DIR$/README.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/install.sh" beforeDir="false" afterPath="$PROJECT_DIR$/install.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/packaging/sysaudit-gui" beforeDir="false" afterPath="$PROJECT_DIR$/packaging/sysaudit-gui" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/scripts/make_charts.py" beforeDir="false" afterPath="$PROJECT_DIR$/scripts/make_charts.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/scripts/send_charts.py" beforeDir="false" afterPath="$PROJECT_DIR$/scripts/send_charts.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sysaudit/__init__.py" beforeDir="false" afterPath="$PROJECT_DIR$/sysaudit/__init__.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sysaudit/__main__.py" beforeDir="false" afterPath="$PROJECT_DIR$/sysaudit/__main__.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sysaudit/alerts.py" beforeDir="false" afterPath="$PROJECT_DIR$/sysaudit/alerts.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sysaudit/charts_mail.py" beforeDir="false" afterPath="$PROJECT_DIR$/sysaudit/charts_mail.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sysaudit/collector.py" beforeDir="false" afterPath="$PROJECT_DIR$/sysaudit/collector.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sysaudit/config.py" beforeDir="false" afterPath="$PROJECT_DIR$/sysaudit/config.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sysaudit/gui.py" beforeDir="false" afterPath="$PROJECT_DIR$/sysaudit/gui.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sysaudit/mailer.py" beforeDir="false" afterPath="$PROJECT_DIR$/sysaudit/mailer.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sysaudit/monitors.py" beforeDir="false" afterPath="$PROJECT_DIR$/sysaudit/monitors.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sysaudit/reports.py" beforeDir="false" afterPath="$PROJECT_DIR$/sysaudit/reports.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sysaudit/security.py" beforeDir="false" afterPath="$PROJECT_DIR$/sysaudit/security.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sysaudit/storage.py" beforeDir="false" afterPath="$PROJECT_DIR$/sysaudit/storage.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sysaudit/syscalls_x86_64.py" beforeDir="false" afterPath="$PROJECT_DIR$/sysaudit/syscalls_x86_64.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/sysaudit/tracer.py" beforeDir="false" afterPath="$PROJECT_DIR$/sysaudit/tracer.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/ptrace_test.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/ptrace_test.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/smoke_test.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/smoke_test.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/smtp_sink.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/smtp_sink.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/tests/test_mail.py" beforeDir="false" afterPath="$PROJECT_DIR$/tests/test_mail.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../test_backupd.py" beforeDir="false" />
+    </list>
+    <option name="SHOW_DIALOG" value="false" />
+    <option name="HIGHLIGHT_CONFLICTS" value="true" />
+    <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
+    <option name="LAST_RESOLUTION" value="IGNORE" />
+  </component>
+  <component name="Git.Settings">
+    <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$/.." />
+  </component>
+  <component name="ProjectColorInfo"><![CDATA[{
+  "associatedIndex": 3
+}]]></component>
+  <component name="ProjectId" id="3NmmkkxcHeKHDPrCURE2UTySU2A" />
+  <component name="ProjectViewState">
+    <option name="hideEmptyMiddlePackages" value="true" />
+    <option name="showLibraryContents" value="true" />
+  </component>
+  <component name="PropertiesComponent"><![CDATA[{
+  "keyToString": {
+    "ModuleVcsDetector.initialDetectionPerformed": "true",
+    "RunOnceActivity.ShowReadmeOnStart": "true",
+    "RunOnceActivity.git.unshallow": "true",
+    "git-widget-placeholder": "master",
+    "junie.onboarding.icon.badge.shown": "true"
+  }
+}]]></component>
+  <component name="SharedIndexes">
+    <attachedChunks>
+      <set>
+        <option value="bundled-python-sdk-e0ed3721d81e-36ea0e71a18c-com.jetbrains.pycharm.pro.sharedIndexes.bundled-PY-251.25410.159" />
+      </set>
+    </attachedChunks>
+  </component>
+  <component name="TaskManager">
+    <task active="true" id="Default" summary="Default task">
+      <changelist id="088d5f93-3c17-4d45-8294-18212bdd588c" name="Changes" comment="" />
+      <created>1797860762220</created>
+      <option name="number" value="Default" />
+      <option name="presentableId" value="Default" />
+      <updated>1797860762220</updated>
+    </task>
+    <servers />
+  </component>
+</project>
